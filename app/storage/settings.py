@@ -29,7 +29,13 @@ def default_settings() -> dict[str, Any]:
         "language": "id",
         "check_updates": True,
         "github_repo": DEFAULT_REPO,
-        "window_geometry": "960x700",
+        "window_geometry": "1100x780",
+        "auto_mode": False,
+        "minimize_to_tray": True,
+        "startup": False,
+        "custom_logos": {},
+        "launch_rules": [],
+        "active_profile": "",
     }
 
 

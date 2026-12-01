@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 # id, display name, primary, text, initials, match keys
 _PROVIDERS: list[tuple[str, str, str, str, str, tuple[str, ...]]] = [
-    ("indihome", "IndiHome", "#E31C23", "#FFFFFF", "IH", ("indihome", "indi home", "telkom")),
+    ("indihome", "IndiHome", "#E31C23", "#FFFFFF", "IH", ("indihome", "indi home")),
     ("myrepublic", "MyRepublic", "#6C2BD9", "#FFFFFF", "MR", ("myrepublic", "my republic", "myrep")),
     ("biznet", "Biznet", "#00A3E0", "#FFFFFF", "BZ", ("biznet",)),
     ("firstmedia", "First Media", "#ED1C24", "#FFFFFF", "FM", ("firstmedia", "first media")),

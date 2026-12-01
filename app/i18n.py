@@ -24,7 +24,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "health_idle": "Health: —",
         "metric": "Metric Windows: {value}",
         "admin_on": "Mode administrator",
-        "admin_off": "Mode administrator diperlukan untuk mengubah rute",
+        "admin_off": "Mode administrator diperlukan untuk mengubah mode router",
+
         "links_detected": "Tautan terdeteksi: {count}",
         "links_none": "Tidak ada tautan aktif dengan gateway IPv4.",
         "loading_adapters": "Memuat tautan…",
@@ -139,7 +140,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "health_idle": "Health: —",
         "metric": "Windows metric: {value}",
         "admin_on": "Administrator mode",
-        "admin_off": "Administrator mode required to change routes",
+        "admin_off": "Administrator mode required to change router mode",
+
         "links_detected": "Links detected: {count}",
         "links_none": "No active links with an IPv4 gateway.",
         "loading_adapters": "Loading links…",

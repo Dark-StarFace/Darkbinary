@@ -2,11 +2,10 @@
 
 from pathlib import Path
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 
 
 def read_version() -> str:
-    """Prefer VERSION file next to frozen exe / repo root."""
     candidates = []
     if getattr(__import__("sys"), "frozen", False):
         candidates.append(Path(__import__("sys").executable).resolve().parent / "VERSION")

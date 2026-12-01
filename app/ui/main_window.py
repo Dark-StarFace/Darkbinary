@@ -7,27 +7,29 @@ import threading
 import tkinter as tk
 import urllib.error
 import webbrowser
+from collections import deque
 from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from typing import Callable, Optional
 
 import customtkinter as ctk
 from PIL import Image
 
 from app import __version__, read_version
+from app.export_log import export_action_log, export_health_report
 from app.i18n import t
 from app.net.adapters import AdapterInfo, discover_adapters
+from app.net.audit import list_established
+from app.net.failover import FailoverEngine
 from app.net.health import HealthResult, check_many
+from app.net.isp_detect import probe_adapter_isp
 from app.net.privilege import is_admin
 from app.net.routes import MetricSnapshot, apply_primary, capture_metrics, restore_metrics
-from app.providers import (
-    assign_router_labels,
-    detect_provider,
-    ensure_provider_badges,
-    provider_choices,
-    provider_id_from_choice,
-)
+from app.net.score import link_score, score_label
+from app.profiles import PROFILES, profile_by_id
+from app.providers import assign_router_labels, ensure_provider_badges
+from app.startup import is_startup_enabled, set_startup
 from app.storage.settings import SettingsStore, app_dir
 from app.themes import (
     DEFAULT_APPEARANCE,
@@ -37,6 +39,7 @@ from app.themes import (
     ThemeColors,
     resolve_theme,
 )
+from app.ui.sparkline import Sparkline
 from app.updater import (
     DEFAULT_REPO,
     download_asset,
@@ -60,6 +63,7 @@ class AdapterCard(ctk.CTkFrame):
         lang: str,
         on_set_primary: Callable[[AdapterInfo], None],
         on_rename: Callable[[AdapterInfo, str], None],
+        on_custom_logo: Callable[[AdapterInfo], None],
         **kwargs,
     ) -> None:
         super().__init__(
@@ -75,19 +79,27 @@ class AdapterCard(ctk.CTkFrame):
         self.adapter: AdapterInfo | None = None
         self.on_set_primary = on_set_primary
         self.on_rename = on_rename
+        self.on_custom_logo = on_custom_logo
         self._last_health: HealthResult | None = None
         self._badge_img: ctk.CTkImage | None = None
-        self._updating_provider = False
+        self.public_ip = ""
+        self.provider_name = ""
+        self.provider_id = "unknown"
+        self.score = 0.0
+        self._latency_hist: deque[float] = deque(maxlen=40)
 
         self.label_var = ctk.StringVar(value="—")
         self.meta_var = ctk.StringVar(value=t("adapter_empty_hint", lang))
+        self.provider_var = ctk.StringVar(value="")
         self.health_var = ctk.StringVar(value=t("health_idle", lang))
+        self.score_var = ctk.StringVar(value="Score: —")
         self.metric_var = ctk.StringVar(value=t("metric", lang, value="—"))
+        self.ip_var = ctk.StringVar(value="Public IP: —")
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", padx=14, pady=(14, 6))
 
-        self.badge = ctk.CTkLabel(top, text="", width=48, height=48)
+        self.badge = ctk.CTkLabel(top, text="", width=52, height=52)
         self.badge.pack(side="left", padx=(0, 10))
 
         mid = ctk.CTkFrame(top, fg_color="transparent")
@@ -101,71 +113,49 @@ class AdapterCard(ctk.CTkFrame):
             border_color=colors["border"],
             text_color=colors["text"],
         )
-        self.title.pack(fill="x", pady=(0, 6))
-
-        row = ctk.CTkFrame(mid, fg_color="transparent")
-        row.pack(fill="x")
-        self.provider_menu = ctk.CTkOptionMenu(
-            row,
-            values=provider_choices(lang),
-            width=160,
-            command=self._on_provider_pick,
+        self.title.pack(fill="x", pady=(0, 4))
+        self.provider_lbl = ctk.CTkLabel(
+            mid, textvariable=self.provider_var, anchor="w", text_color=colors["teal"]
         )
-        self.provider_menu.set(provider_choices(lang)[-1])
-        self.provider_menu.pack(side="left")
+        self.provider_lbl.pack(fill="x")
 
+        side = ctk.CTkFrame(top, fg_color="transparent")
+        side.pack(side="right")
         self.save_btn = ctk.CTkButton(
-            top,
-            text=t("save_label", lang),
-            width=110,
-            fg_color=colors["teal"],
-            hover_color=colors["teal_hover"],
-            command=self._save_label,
+            side, text=t("save_label", lang), width=100, fg_color=colors["teal"], hover_color=colors["teal_hover"], command=self._save_label
         )
-        self.save_btn.pack(side="right")
+        self.save_btn.pack(pady=(0, 4))
+        self.custom_btn = ctk.CTkButton(
+            side, text="Logo kustom", width=100, fg_color=colors["panel2"], command=self._custom_logo
+        )
+        self.custom_btn.pack()
 
-        self.meta_lbl = ctk.CTkLabel(
-            self, textvariable=self.meta_var, justify="left", anchor="w", text_color=colors["muted"]
-        )
-        self.meta_lbl.pack(fill="x", padx=14, pady=(0, 4))
+        self.meta_lbl = ctk.CTkLabel(self, textvariable=self.meta_var, justify="left", anchor="w", text_color=colors["muted"])
+        self.meta_lbl.pack(fill="x", padx=14, pady=(0, 2))
+        self.ip_lbl = ctk.CTkLabel(self, textvariable=self.ip_var, justify="left", anchor="w", text_color=colors["muted"])
+        self.ip_lbl.pack(fill="x", padx=14, pady=(0, 2))
         self.health_label = ctk.CTkLabel(
-            self,
-            textvariable=self.health_var,
-            justify="left",
-            anchor="w",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color=colors["muted"],
+            self, textvariable=self.health_var, justify="left", anchor="w",
+            font=ctk.CTkFont(size=13, weight="bold"), text_color=colors["muted"],
         )
         self.health_label.pack(fill="x", padx=14, pady=(0, 2))
-        self.metric_lbl = ctk.CTkLabel(
-            self, textvariable=self.metric_var, justify="left", anchor="w", text_color=colors["muted"]
-        )
-        self.metric_lbl.pack(fill="x", padx=14, pady=(0, 10))
+        self.score_lbl = ctk.CTkLabel(self, textvariable=self.score_var, justify="left", anchor="w", text_color=colors["text"])
+        self.score_lbl.pack(fill="x", padx=14, pady=(0, 2))
+        self.metric_lbl = ctk.CTkLabel(self, textvariable=self.metric_var, justify="left", anchor="w", text_color=colors["muted"])
+        self.metric_lbl.pack(fill="x", padx=14, pady=(0, 4))
+
+        spark_host = ctk.CTkFrame(self, fg_color=colors["panel2"], corner_radius=8, height=44)
+        spark_host.pack(fill="x", padx=14, pady=(0, 8))
+        spark_host.pack_propagate(False)
+        self.spark = Sparkline(spark_host, width=280, height=36, color=colors["teal"], bg=colors["panel2"])
+        self.spark.pack(padx=6, pady=4)
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.pack(fill="x", padx=14, pady=(0, 14))
         self.primary_btn = ctk.CTkButton(
-            actions,
-            text=t("use_primary", lang),
-            fg_color=colors["teal_deep"],
-            hover_color=colors["teal_hover"],
-            command=self._set_primary,
+            actions, text=t("use_primary", lang), fg_color=colors["teal_deep"], hover_color=colors["teal_hover"], command=self._set_primary
         )
         self.primary_btn.pack(side="left")
-
-    def apply_lang(self, lang: str) -> None:
-        self.lang = lang
-        self.save_btn.configure(text=t("save_label", lang))
-        self.primary_btn.configure(text=t("use_primary", lang))
-        choices = provider_choices(lang)
-        cur = self.provider_menu.get()
-        self.provider_menu.configure(values=choices)
-        if cur not in choices:
-            self.provider_menu.set(choices[-1])
-        if self.adapter is None:
-            self.meta_var.set(t("adapter_empty_hint", lang))
-            self.label_var.set(t("adapter_empty", lang))
-            self.health_var.set(t("health_idle", lang))
 
     def _save_label(self) -> None:
         if self.adapter:
@@ -175,29 +165,19 @@ class AdapterCard(ctk.CTkFrame):
         if self.adapter:
             self.on_set_primary(self.adapter)
 
-    def _on_provider_pick(self, choice: str) -> None:
-        if self._updating_provider or not self.adapter:
-            return
-        pid = provider_id_from_choice(choice)
-        if pid == "unknown":
-            self._set_badge("unknown")
-            return
-        # Prefill label with provider name if still generic router label
-        current = self.label_var.get().strip()
-        if current.lower().startswith("router ") or not current:
-            self.label_var.set(choice)
-        self._set_badge(pid)
-        self.on_rename(self.adapter, self.label_var.get())
+    def _custom_logo(self) -> None:
+        if self.adapter:
+            self.on_custom_logo(self.adapter)
 
-    def _set_badge(self, provider_id: str) -> None:
+    def set_badge_from_path(self, path: Path | None, provider_id: str = "unknown") -> None:
         badge_dir = _assets_dir() / "providers"
         ensure_provider_badges(badge_dir)
-        path = badge_dir / f"{provider_id}.png"
-        if not path.exists():
-            path = badge_dir / "unknown.png"
+        use = path if path and path.is_file() else badge_dir / f"{provider_id}.png"
+        if not use.exists():
+            use = badge_dir / "unknown.png"
         try:
-            img = Image.open(path)
-            self._badge_img = ctk.CTkImage(light_image=img, dark_image=img, size=(48, 48))
+            img = Image.open(use)
+            self._badge_img = ctk.CTkImage(light_image=img, dark_image=img, size=(52, 52))
             self.badge.configure(image=self._badge_img, text="")
         except OSError:
             self.badge.configure(image=None, text="•")
@@ -209,61 +189,62 @@ class AdapterCard(ctk.CTkFrame):
             t("media_wifi", self.lang) if adapter.media == "wifi" else adapter.media
         )
         mac = adapter.mac[-8:] if adapter.mac else "—"
-        provider = detect_provider(label, adapter.alias, adapter.description)
-        self._set_badge(provider.id)
-        self._updating_provider = True
-        try:
-            if provider.id != "unknown":
-                self.provider_menu.set(provider.name)
-            else:
-                self.provider_menu.set(provider_choices(self.lang)[-1])
-        finally:
-            self._updating_provider = False
         self.meta_var.set(
-            f"{media} · {adapter.alias}\n"
-            f"{adapter.description}\n"
+            f"{media} · {adapter.alias}\n{adapter.description}\n"
             f"IP {adapter.ipv4}  ·  GW {adapter.gateway}  ·  MAC …{mac}"
         )
-        self.metric_var.set(
-            t("metric", self.lang, value=adapter.metric if adapter.metric is not None else "—")
-        )
+        self.metric_var.set(t("metric", self.lang, value=adapter.metric if adapter.metric is not None else "—"))
         self.primary_btn.configure(state="normal")
 
     def clear(self) -> None:
         self.adapter = None
         self._last_health = None
+        self.public_ip = ""
+        self.provider_name = ""
+        self.provider_id = "unknown"
+        self.score = 0.0
         self.label_var.set(t("adapter_empty", self.lang))
+        self.provider_var.set("")
         self.meta_var.set(t("adapter_empty_hint", self.lang))
         self.health_var.set(t("health_idle", self.lang))
+        self.score_var.set("Score: —")
+        self.ip_var.set("Public IP: —")
         self.metric_var.set(t("metric", self.lang, value="—"))
         self.health_label.configure(text_color=self.colors["muted"])
         self.primary_btn.configure(state="disabled")
         self.badge.configure(image=None, text="")
-        self._updating_provider = True
-        try:
-            self.provider_menu.set(provider_choices(self.lang)[-1])
-        finally:
-            self._updating_provider = False
+        self.spark._values.clear()
+        self.spark.redraw()
+
+    def apply_isp(self, provider_id: str, provider_name: str, public_ip: str, custom_logo: Path | None) -> None:
+        self.provider_id = provider_id
+        self.provider_name = provider_name
+        self.public_ip = public_ip
+        self.provider_var.set(provider_name if provider_id != "unknown" else ("Mendeteksi…" if not public_ip else "Penyedia lain"))
+        self.ip_var.set(f"Public IP: {public_ip or '—'}")
+        self.set_badge_from_path(custom_logo, provider_id)
 
     def set_health(self, result: HealthResult | None, loading: bool = False) -> None:
         c = self.colors
         if loading:
             if self._last_health is None:
                 self.health_var.set(t("health_checking", self.lang))
-                self.health_label.configure(text_color=c["muted"])
             return
         if result is None:
             self.health_var.set(t("health_idle", self.lang))
-            self.health_label.configure(text_color=c["muted"])
             return
         self._last_health = result
+        self.score = link_score(result)
         lat = f"{result.latency_ms:.0f} ms" if result.latency_ms is not None else "—"
         jit = f"{result.jitter_ms:.0f} ms" if result.jitter_ms is not None else "—"
-        self.health_var.set(
-            f"Health: {result.status}  ·  {lat}  ·  jitter {jit}  ·  loss {result.loss_pct:.0f}%"
-        )
+        self.health_var.set(f"Health: {result.status}  ·  {lat}  ·  jitter {jit}  ·  loss {result.loss_pct:.0f}%")
+        self.score_var.set(f"Score: {self.score:.0f} ({score_label(self.score, self.lang)})")
         color = {"Baik": c["ok"], "Lemah": c["warn"], "Mati": c["bad"]}.get(result.status, c["muted"])
         self.health_label.configure(text_color=color)
+        if result.latency_ms is not None:
+            self.spark.set_color(c["teal"])
+            self.spark.configure(bg=c["panel2"])
+            self.spark.push(result.latency_ms)
 
 
 class DarkbinaryApp(ctk.CTk):
@@ -276,13 +257,11 @@ class DarkbinaryApp(ctk.CTk):
         theme = str(self.settings.data.get("theme") or DEFAULT_THEME)
         self.colors = resolve_theme(appearance, theme)
         ctk.set_appearance_mode(appearance)
-
         ensure_provider_badges(_assets_dir() / "providers")
 
         self.title(f"Darkbinary  v{self.version}")
-        geo = str(self.settings.data.get("window_geometry") or "980x720")
-        self.geometry(geo)
-        self.minsize(880, 620)
+        self.geometry(str(self.settings.data.get("window_geometry") or "1100x780"))
+        self.minsize(960, 680)
         self.configure(fg_color=self.colors["bg"])
         self._set_window_icon()
 
@@ -294,15 +273,19 @@ class DarkbinaryApp(ctk.CTk):
         self._busy = False
         self._health_running = False
         self._overlay: ctk.CTkFrame | None = None
-        self._overlay_kind: str | None = None
+        self._failover = FailoverEngine()
+        self._auto_mode = bool(self.settings.data.get("auto_mode"))
+        self._tray_icon = None
+        self._closing = False
 
         self._build_menubar()
         self._build()
         self.bind("<Escape>", lambda _e: self.close_overlay())
-        self.after(120, self.refresh_adapters)
+        self.after(100, self.refresh_adapters)
         self.after(400, self._start_health_loop)
-        self.after(1800, self._maybe_check_updates_silent)
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(1600, self._maybe_check_updates_silent)
+        self.after(2000, self._setup_tray)
+        self.protocol("WM_DELETE_WINDOW", self._on_close_request)
 
     def _set_window_icon(self) -> None:
         ico = _assets_dir() / "app_icon.ico"
@@ -312,36 +295,22 @@ class DarkbinaryApp(ctk.CTk):
         except Exception:
             pass
 
-    def apply_theme(self, appearance: str, theme: str) -> None:
-        self.settings.data["appearance"] = appearance
-        self.settings.data["theme"] = theme
-        self.colors = resolve_theme(appearance, theme)
-        ctk.set_appearance_mode(appearance)
-
-    def reload_ui(self) -> None:
-        self.close_overlay()
-        self.lang = self.settings.lang()
-        appearance = str(self.settings.data.get("appearance") or DEFAULT_APPEARANCE)
-        theme = str(self.settings.data.get("theme") or DEFAULT_THEME)
-        self.apply_theme(appearance, theme)
-        for child in self.winfo_children():
-            child.destroy()
-        self._overlay = None
-        self.configure(fg_color=self.colors["bg"])
-        self._build_menubar()
-        self._build()
-        self._log(t("settings_saved", self.lang))
-        self.refresh_adapters()
-
     def _build_menubar(self) -> None:
         lang = self.lang
         menubar = tk.Menu(self)
         file_m = tk.Menu(menubar, tearoff=0)
         file_m.add_command(label=t("menu_refresh", lang), command=self.refresh_adapters)
         file_m.add_command(label=t("menu_revert", lang), command=self.revert)
+        file_m.add_command(label="Export log…", command=self.export_logs)
+        file_m.add_command(label="Export health CSV…", command=self.export_health)
         file_m.add_separator()
-        file_m.add_command(label=t("menu_exit", lang), command=self._on_close)
+        file_m.add_command(label=t("menu_exit", lang), command=self._force_quit)
         menubar.add_cascade(label=t("menu_file", lang), menu=file_m)
+
+        tools_m = tk.Menu(menubar, tearoff=0)
+        tools_m.add_command(label="Audit koneksi…", command=self.show_audit)
+        tools_m.add_command(label="Launcher per-app…", command=self.show_launcher)
+        menubar.add_cascade(label="Alat", menu=tools_m)
 
         view_m = tk.Menu(menubar, tearoff=0)
         view_m.add_command(label=t("menu_settings", lang), command=self.open_settings)
@@ -359,9 +328,9 @@ class DarkbinaryApp(ctk.CTk):
     def _build(self) -> None:
         c = self.colors
         lang = self.lang
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.pack(fill="x", padx=18, pady=(16, 8))
 
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=18, pady=(14, 6))
         brand = ctk.CTkFrame(header, fg_color="transparent")
         brand.pack(side="left")
         icon_path = _assets_dir() / "app_icon.png"
@@ -372,27 +341,47 @@ class DarkbinaryApp(ctk.CTk):
                 ctk.CTkLabel(brand, image=self._brand_img, text="").pack(side="left", padx=(0, 10))
             except OSError:
                 pass
-        ctk.CTkLabel(
-            brand, text="Darkbinary", font=ctk.CTkFont(size=26, weight="bold"), text_color=c["text"]
-        ).pack(side="left")
+        ctk.CTkLabel(brand, text="Darkbinary", font=ctk.CTkFont(size=26, weight="bold"), text_color=c["text"]).pack(side="left")
 
-        admin_text = t("admin_on", lang) if self.admin else t("admin_off", lang)
-        self.admin_label = ctk.CTkLabel(
-            header, text=admin_text, text_color=(c["ok"] if self.admin else c["warn"])
+        # Admin chip with background (lebih jelas dari teks polos)
+        if self.admin:
+            chip_bg, chip_fg = c["teal_soft"], c["ok"]
+            chip_text = t("admin_on", lang)
+        else:
+            chip_bg, chip_fg = "#3F1D0F", "#FDBA74"
+            if str(self.settings.data.get("appearance")) == "light":
+                chip_bg, chip_fg = "#FFEDD5", "#9A3412"
+            chip_text = t("admin_off", lang)
+        chip = ctk.CTkFrame(header, fg_color=chip_bg, corner_radius=999)
+        chip.pack(side="right")
+        ctk.CTkLabel(
+            chip, text=chip_text, text_color=chip_fg, font=ctk.CTkFont(size=12, weight="bold")
+        ).pack(padx=14, pady=7)
+
+        # Profiles
+        prof = ctk.CTkFrame(self, fg_color=c["panel"], corner_radius=12)
+        prof.pack(fill="x", padx=18, pady=(0, 8))
+        ctk.CTkLabel(prof, text="Profil:", font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
+            side="left", padx=(12, 8), pady=10
         )
-        self.admin_label.pack(side="right")
+        for p in PROFILES:
+            label = p.label_id if lang == "id" else p.label_en
+            ctk.CTkButton(
+                prof, text=label, width=120, fg_color=c["panel2"],
+                command=lambda pid=p.id: self.apply_profile(pid),
+            ).pack(side="left", padx=4, pady=10)
 
         mode = ctk.CTkFrame(self, fg_color=c["panel"], corner_radius=12)
-        mode.pack(fill="x", padx=18, pady=(0, 10))
+        mode.pack(fill="x", padx=18, pady=(0, 8))
         ctk.CTkLabel(mode, text=t("mode", lang), font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
             side="left", padx=(12, 8), pady=10
         )
         self.mode = ctk.CTkSegmentedButton(
             mode,
-            values=[t("mode_manual", lang), t("mode_auto", lang), t("mode_perapp", lang)],
+            values=[t("mode_manual", lang), "Otomatis", t("mode_perapp", lang)],
             command=self._on_mode_change,
         )
-        self.mode.set(t("mode_manual", lang))
+        self.mode.set("Otomatis" if self._auto_mode else t("mode_manual", lang))
         self.mode.pack(side="left", padx=(0, 12), pady=10)
 
         body = ctk.CTkFrame(self, fg_color="transparent")
@@ -401,8 +390,8 @@ class DarkbinaryApp(ctk.CTk):
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
 
-        self.card_a = AdapterCard(body, c, lang, on_set_primary=self.set_primary, on_rename=self.rename_adapter)
-        self.card_b = AdapterCard(body, c, lang, on_set_primary=self.set_primary, on_rename=self.rename_adapter)
+        self.card_a = AdapterCard(body, c, lang, self.set_primary, self.rename_adapter, self.pick_custom_logo)
+        self.card_b = AdapterCard(body, c, lang, self.set_primary, self.rename_adapter, self.pick_custom_logo)
         self.card_a.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         self.card_b.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
         self.card_a.clear()
@@ -410,44 +399,29 @@ class DarkbinaryApp(ctk.CTk):
 
         controls = ctk.CTkFrame(self, fg_color=c["panel"], corner_radius=12)
         controls.pack(fill="x", padx=18, pady=(0, 8))
-        ctk.CTkButton(
-            controls, text=t("refresh", lang), width=120, fg_color=c["teal"], hover_color=c["teal_hover"], command=self.refresh_adapters
-        ).pack(side="left", padx=12, pady=10)
-        ctk.CTkButton(
-            controls, text=t("revert", lang), width=150, fg_color=c["border"], command=self.revert
-        ).pack(side="left", padx=4, pady=10)
-        ctk.CTkButton(
-            controls, text=t("settings", lang), width=120, fg_color=c["panel2"], command=self.open_settings
-        ).pack(side="left", padx=8, pady=10)
-        ctk.CTkButton(
-            controls, text=t("check_update", lang), width=120, fg_color=c["teal_deep"], hover_color=c["teal_hover"], command=self.check_updates
-        ).pack(side="right", padx=12, pady=10)
+        ctk.CTkButton(controls, text=t("refresh", lang), width=110, fg_color=c["teal"], hover_color=c["teal_hover"], command=self.refresh_adapters).pack(side="left", padx=10, pady=10)
+        ctk.CTkButton(controls, text=t("revert", lang), width=140, fg_color=c["border"], command=self.revert).pack(side="left", padx=4, pady=10)
+        ctk.CTkButton(controls, text=t("settings", lang), width=110, fg_color=c["panel2"], command=self.open_settings).pack(side="left", padx=6, pady=10)
+        ctk.CTkButton(controls, text="Audit", width=90, fg_color=c["panel2"], command=self.show_audit).pack(side="left", padx=4, pady=10)
+        ctk.CTkButton(controls, text=t("check_update", lang), width=110, fg_color=c["teal_deep"], hover_color=c["teal_hover"], command=self.check_updates).pack(side="right", padx=10, pady=10)
 
         self.status_var = ctk.StringVar(value=t("ready", lang))
-        ctk.CTkLabel(self, textvariable=self.status_var, anchor="w", text_color=c["muted"]).pack(
-            fill="x", padx=22, pady=(0, 4)
-        )
-
-        self.log_box = ctk.CTkTextbox(
-            self, height=110, fg_color=c["panel"], text_color=c["text"], border_color=c["border"], border_width=1
-        )
-        self.log_box.pack(fill="x", padx=18, pady=(0, 16))
+        ctk.CTkLabel(self, textvariable=self.status_var, anchor="w", text_color=c["muted"]).pack(fill="x", padx=22, pady=(0, 4))
+        self.log_box = ctk.CTkTextbox(self, height=100, fg_color=c["panel"], text_color=c["text"], border_color=c["border"], border_width=1)
+        self.log_box.pack(fill="x", padx=18, pady=(0, 14))
         self.log_box.insert("end", "Log\n")
         self.log_box.configure(state="disabled")
 
-    # --- Overlay panels (Darklyra-style, same HWND) ---
-
+    # --- Overlay ---
     def close_overlay(self) -> None:
         if self._overlay is not None:
             try:
-                self._overlay.place_forget()
                 self._overlay.destroy()
             except Exception:
                 pass
         self._overlay = None
-        self._overlay_kind = None
 
-    def _open_overlay(self, kind: str, title: str, build_body: Callable[[ctk.CTkFrame], None], *, width: int = 560, height: int = 560) -> None:
+    def _open_overlay(self, title: str, build_body: Callable[[ctk.CTkFrame], None], *, width: int = 560, height: int = 560, on_done: Callable[[], None] | None = None) -> None:
         self.close_overlay()
         c = self.colors
         dim = "#020617" if self.settings.data.get("appearance") == "dark" else "#94A3B8"
@@ -455,41 +429,22 @@ class DarkbinaryApp(ctk.CTk):
         overlay.bind("<Button-1>", lambda _e: self.close_overlay())
         overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
         overlay.lift()
-
-        h = min(height, max(420, self.winfo_height() - 80))
-        card = ctk.CTkFrame(
-            overlay,
-            fg_color=c["panel"],
-            corner_radius=18,
-            border_width=1,
-            border_color=c["border"],
-            width=width,
-            height=h,
-        )
+        h = min(height, max(420, self.winfo_height() - 70))
+        card = ctk.CTkFrame(overlay, fg_color=c["panel"], corner_radius=18, border_width=1, border_color=c["border"], width=width, height=h)
         card.place(relx=0.5, rely=0.5, anchor="center")
         card.pack_propagate(False)
         card.bind("<Button-1>", lambda _e: "break")
-
         head = ctk.CTkFrame(card, fg_color="transparent")
         head.pack(fill="x", padx=16, pady=(14, 8))
         ctk.CTkLabel(head, text=title, font=ctk.CTkFont(size=18, weight="bold"), text_color=c["text"]).pack(side="left")
         ctk.CTkButton(
-            head,
-            text=t("settings_done", self.lang) if kind == "settings" else "OK",
-            width=88,
-            height=30,
-            fg_color=c["teal"],
-            hover_color=c["teal_hover"],
-            command=self.close_overlay if kind != "settings" else self._save_settings_overlay,
+            head, text=t("settings_done", self.lang), width=88, height=30, fg_color=c["teal"], hover_color=c["teal_hover"],
+            command=on_done or self.close_overlay,
         ).pack(side="right")
-
         body = ctk.CTkScrollableFrame(card, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         build_body(body)
-
         self._overlay = overlay
-        self._overlay_kind = kind
-        self.after(10, self.focus_force)
 
     def open_settings(self) -> None:
         lang = self.lang
@@ -497,94 +452,94 @@ class DarkbinaryApp(ctk.CTk):
         state: dict = {}
 
         def build(host: ctk.CTkFrame) -> None:
-            ctk.CTkLabel(host, text=t("language", lang), font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
-                anchor="w", padx=8, pady=(8, 4)
-            )
+            ctk.CTkLabel(host, text=t("language", lang), font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(anchor="w", padx=8, pady=(8, 4))
             language = ctk.CTkSegmentedButton(host, values=[t("lang_id", lang), t("lang_en", lang)])
             language.set(t("lang_id", lang) if lang == "id" else t("lang_en", lang))
-            language.pack(fill="x", padx=8, pady=(0, 10))
+            language.pack(fill="x", padx=8, pady=(0, 8))
             state["language"] = language
 
-            ctk.CTkLabel(host, text=t("appearance", lang), font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
-                anchor="w", padx=8, pady=(4, 4)
-            )
+            ctk.CTkLabel(host, text=t("appearance", lang), font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(anchor="w", padx=8, pady=(4, 4))
             appearance = ctk.CTkSegmentedButton(host, values=[t("dark", lang), t("light", lang)])
             appearance.set(t("dark", lang) if self.settings.data.get("appearance") == "dark" else t("light", lang))
-            appearance.pack(fill="x", padx=8, pady=(0, 10))
+            appearance.pack(fill="x", padx=8, pady=(0, 8))
             state["appearance"] = appearance
 
-            ctk.CTkLabel(host, text=t("theme_color", lang), font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
-                anchor="w", padx=8, pady=(4, 4)
-            )
             labels = [THEME_LABELS[i] for i in THEME_IDS]
             theme_menu = ctk.CTkOptionMenu(host, values=labels)
             cur = self.settings.data.get("theme") or DEFAULT_THEME
             theme_menu.set(THEME_LABELS.get(cur, THEME_LABELS[DEFAULT_THEME]))
-            theme_menu.pack(fill="x", padx=8, pady=(0, 10))
+            theme_menu.pack(fill="x", padx=8, pady=(0, 8))
             state["theme"] = theme_menu
 
-            ctk.CTkLabel(host, text=t("monitor", lang), font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
-                anchor="w", padx=8, pady=(8, 4)
-            )
             potato = ctk.CTkCheckBox(host, text=t("potato", lang), text_color=c["text"])
             if self.settings.data.get("potato_mode"):
                 potato.select()
-            potato.pack(anchor="w", padx=8, pady=(0, 8))
+            potato.pack(anchor="w", padx=8, pady=4)
             state["potato"] = potato
 
-            ctk.CTkLabel(host, text=t("ping_targets", lang), text_color=c["muted"]).pack(anchor="w", padx=8)
-            ping_entry = ctk.CTkEntry(host)
-            ping_entry.insert(0, ", ".join(self.settings.ping_targets()))
-            ping_entry.pack(fill="x", padx=8, pady=(2, 10))
-            state["ping"] = ping_entry
+            tray = ctk.CTkCheckBox(host, text="Minimize ke system tray", text_color=c["text"])
+            if self.settings.data.get("minimize_to_tray", True):
+                tray.select()
+            tray.pack(anchor="w", padx=8, pady=4)
+            state["tray"] = tray
 
-            ctk.CTkLabel(host, text=t("updates", lang), font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
-                anchor="w", padx=8, pady=(8, 4)
-            )
+            startup = ctk.CTkCheckBox(host, text="Jalankan saat Windows start", text_color=c["text"])
+            if self.settings.data.get("startup") or is_startup_enabled():
+                startup.select()
+            startup.pack(anchor="w", padx=8, pady=4)
+            state["startup"] = startup
+
             check_upd = ctk.CTkCheckBox(host, text=t("check_updates_start", lang), text_color=c["text"])
             if self.settings.data.get("check_updates", True):
                 check_upd.select()
-            check_upd.pack(anchor="w", padx=8, pady=(0, 12))
+            check_upd.pack(anchor="w", padx=8, pady=4)
             state["check_upd"] = check_upd
 
-            ctk.CTkButton(
-                host, text=t("open_settings_folder", lang), fg_color=c["panel2"], command=self.open_settings_folder
-            ).pack(anchor="w", padx=8, pady=(4, 8))
+            ping_entry = ctk.CTkEntry(host)
+            ping_entry.insert(0, ", ".join(self.settings.ping_targets()))
+            ping_entry.pack(fill="x", padx=8, pady=(8, 8))
+            state["ping"] = ping_entry
 
         self._settings_state = state
-        self._open_overlay("settings", t("settings_heading", lang), build, width=560, height=600)
 
-    def _save_settings_overlay(self) -> None:
-        state = getattr(self, "_settings_state", {})
-        lang_ui = self.lang
-        appearance_btn = state.get("appearance")
-        language_btn = state.get("language")
-        theme_menu = state.get("theme")
-        potato = state.get("potato")
-        ping_entry = state.get("ping")
-        check_upd = state.get("check_upd")
-        if not all([appearance_btn, language_btn, theme_menu, potato, ping_entry, check_upd]):
-            self.close_overlay()
-            return
+        def save() -> None:
+            st = self._settings_state
+            appearance = "dark" if st["appearance"].get() == t("dark", lang) else "light"
+            language = "en" if st["language"].get() in {t("lang_en", "id"), t("lang_en", "en"), "English"} else "id"
+            tid = next((k for k, v in THEME_LABELS.items() if v == st["theme"].get()), DEFAULT_THEME)
+            targets = [p.strip() for p in st["ping"].get().replace(";", ",").split(",") if p.strip()]
+            self.settings.update(
+                appearance=appearance,
+                theme=tid,
+                language=language,
+                potato_mode=bool(st["potato"].get()),
+                minimize_to_tray=bool(st["tray"].get()),
+                startup=bool(st["startup"].get()),
+                check_updates=bool(st["check_upd"].get()),
+                ping_targets=targets or ["1.1.1.1", "8.8.8.8"],
+            )
+            try:
+                set_startup(bool(st["startup"].get()))
+            except Exception as exc:
+                self._log(f"startup warn: {exc}")
+            self.reload_ui()
 
-        appearance = "dark" if appearance_btn.get() == t("dark", lang_ui) else "light"
-        selected_lang = language_btn.get()
-        en_labels = {t("lang_en", "id"), t("lang_en", "en"), "English"}
-        language = "en" if selected_lang in en_labels else "id"
-        label = theme_menu.get()
-        tid = next((k for k, v in THEME_LABELS.items() if v == label), DEFAULT_THEME)
-        raw = ping_entry.get().replace(";", ",")
-        targets = [p.strip() for p in raw.split(",") if p.strip()]
-        self.settings.update(
-            appearance=appearance,
-            theme=tid,
-            language=language,
-            potato_mode=bool(potato.get()),
-            ping_targets=targets or ["1.1.1.1", "8.8.8.8"],
-            check_updates=bool(check_upd.get()),
-            preferred_hints={},
-        )
-        self.reload_ui()
+        self._open_overlay(t("settings_heading", lang), build, width=560, height=620, on_done=save)
+
+    def reload_ui(self) -> None:
+        self.close_overlay()
+        self.lang = self.settings.lang()
+        appearance = str(self.settings.data.get("appearance") or DEFAULT_APPEARANCE)
+        theme = str(self.settings.data.get("theme") or DEFAULT_THEME)
+        self.colors = resolve_theme(appearance, theme)
+        ctk.set_appearance_mode(appearance)
+        for child in self.winfo_children():
+            child.destroy()
+        self._overlay = None
+        self.configure(fg_color=self.colors["bg"])
+        self._build_menubar()
+        self._build()
+        self.refresh_adapters()
 
     def open_settings_folder(self) -> None:
         path = app_dir()
@@ -592,35 +547,133 @@ class DarkbinaryApp(ctk.CTk):
         os.startfile(path)  # type: ignore[attr-defined]
 
     def show_howto(self) -> None:
-        lang = self.lang
         c = self.colors
 
         def build(host: ctk.CTkFrame) -> None:
             box = ctk.CTkTextbox(host, height=420, fg_color=c["panel2"], text_color=c["text"])
             box.pack(fill="both", expand=True, padx=4, pady=4)
-            box.insert("end", t("howto_body", lang))
+            box.insert("end", t("howto_body", self.lang))
             box.configure(state="disabled")
 
-        self._open_overlay("howto", t("howto_title", lang), build, width=580, height=560)
+        self._open_overlay(t("howto_title", self.lang), build)
 
     def show_about(self) -> None:
-        lang = self.lang
         c = self.colors
         repo = str(self.settings.data.get("github_repo") or DEFAULT_REPO)
 
         def build(host: ctk.CTkFrame) -> None:
             box = ctk.CTkTextbox(host, height=360, fg_color=c["panel2"], text_color=c["text"])
             box.pack(fill="both", expand=True, padx=4, pady=4)
-            box.insert("end", t("about_body", lang, version=self.version, repo=repo))
+            box.insert("end", t("about_body", self.lang, version=self.version, repo=repo))
             box.configure(state="disabled")
 
-        self._open_overlay("about", t("about_title", lang), build, width=520, height=480)
+        self._open_overlay(t("about_title", self.lang), build, width=520, height=480)
+
+    def show_audit(self) -> None:
+        c = self.colors
+
+        def build(host: ctk.CTkFrame) -> None:
+            box = ctk.CTkTextbox(host, height=420, fg_color=c["panel2"], text_color=c["text"])
+            box.pack(fill="both", expand=True, padx=4, pady=4)
+            box.insert("end", "Memuat…\n")
+
+            def work() -> None:
+                rows = list_established()
+                lines = [f"{r.process:20} pid={r.pid:<6} {r.local_address:16} → {r.remote_address}" for r in rows]
+                text = "\n".join(lines) if lines else "(kosong)"
+                self.after(0, lambda: (box.configure(state="normal"), box.delete("1.0", "end"), box.insert("end", text), box.configure(state="disabled")))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        self._open_overlay("Audit koneksi", build, width=720, height=560)
+
+    def show_launcher(self) -> None:
+        c = self.colors
+        state: dict = {"path": ""}
+
+        def build(host: ctk.CTkFrame) -> None:
+            ctk.CTkLabel(host, text="Jalankan aplikasi lewat jalur yang dipilih (set metric lalu launch).", text_color=c["muted"], wraplength=480, justify="left").pack(anchor="w", padx=8, pady=8)
+            path_lbl = ctk.CTkLabel(host, text="(belum pilih .exe)", text_color=c["text"])
+            path_lbl.pack(anchor="w", padx=8)
+
+            def browse() -> None:
+                p = filedialog.askopenfilename(filetypes=[("Executable", "*.exe")])
+                if p:
+                    state["path"] = p
+                    path_lbl.configure(text=p)
+
+            ctk.CTkButton(host, text="Pilih .exe", command=browse).pack(anchor="w", padx=8, pady=8)
+            adapter_names = [f"{a.alias} ({a.ipv4})" for a in self.adapters] or ["(tidak ada adapter)"]
+            menu = ctk.CTkOptionMenu(host, values=adapter_names)
+            menu.set(adapter_names[0])
+            menu.pack(fill="x", padx=8, pady=8)
+            state["menu"] = menu
+
+            def launch() -> None:
+                if not state["path"] or not self.adapters:
+                    return
+                idx = adapter_names.index(menu.get()) if menu.get() in adapter_names else 0
+                adapter = self.adapters[idx]
+                if not self.admin:
+                    messagebox.showwarning(t("need_admin_title", self.lang), t("need_admin_body", self.lang))
+                    return
+                others = [a.interface_index for a in self.adapters if a.interface_index != adapter.interface_index]
+                try:
+                    apply_primary(adapter.interface_index, others)
+                    subprocess.Popen([state["path"]], shell=False)
+                    self._log(f"Launcher: {Path(state['path']).name} via {adapter.alias}")
+                    self._notify("Darkbinary", f"Menjalankan lewat {adapter.alias}")
+                    self.close_overlay()
+                    self.refresh_adapters()
+                except Exception as exc:
+                    messagebox.showerror("Launcher", str(exc))
+
+            ctk.CTkButton(host, text="Jalankan", fg_color=c["teal"], command=launch).pack(anchor="w", padx=8, pady=12)
+
+        self._open_overlay("Launcher per-app", build, width=560, height=420)
 
     def _on_mode_change(self, value: str) -> None:
-        manual = t("mode_manual", self.lang)
-        if value != manual:
-            self.mode.set(manual)
-            messagebox.showinfo(t("mode_soon_title", self.lang), t("mode_soon_body", self.lang))
+        if value == t("mode_perapp", self.lang):
+            self.mode.set("Otomatis" if self._auto_mode else t("mode_manual", self.lang))
+            self.show_launcher()
+            return
+        self._auto_mode = value == "Otomatis"
+        self.settings.update(auto_mode=self._auto_mode)
+        self._log(f"Mode: {'Otomatis' if self._auto_mode else 'Manual'}")
+        self._set_status("Mode Otomatis aktif" if self._auto_mode else "Mode Manual")
+
+    def apply_profile(self, pid: str) -> None:
+        profile = profile_by_id(pid)
+        if not profile:
+            return
+        self.settings.update(active_profile=pid, potato_mode=profile.potato)
+        self._log(f"Profil: {profile.label_id}")
+        if not self.adapters:
+            self.refresh_adapters()
+            return
+        target: AdapterInfo | None = None
+        if profile.prefer_media in {"ethernet", "wifi"}:
+            target = next((a for a in self.adapters if a.media == profile.prefer_media), None)
+        if target is None:
+            # best score later; for now first adapter
+            target = self.adapters[0]
+        if self.admin and target:
+            self.set_primary(target)
+        else:
+            self._set_status(f"{profile.label_id} — butuh Admin untuk ganti jalur")
+            messagebox.showinfo(profile.label_id, profile.description_id if self.lang == "id" else profile.description_en)
+
+    def pick_custom_logo(self, adapter: AdapterInfo) -> None:
+        path = filedialog.askopenfilename(filetypes=[("Images", "*.png;*.jpg;*.jpeg;*.webp")])
+        if not path:
+            return
+        logos = dict(self.settings.data.get("custom_logos") or {})
+        logos[adapter.key] = path
+        self.settings.update(custom_logos=logos)
+        for card in (self.card_a, self.card_b):
+            if card.adapter and card.adapter.key == adapter.key:
+                card.set_badge_from_path(Path(path), card.provider_id)
+        self._log(f"Logo kustom: {adapter.alias}")
 
     def _log(self, line: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
@@ -634,6 +687,14 @@ class DarkbinaryApp(ctk.CTk):
     def _set_status(self, text: str) -> None:
         self.status_var.set(text)
 
+    def _notify(self, title: str, message: str) -> None:
+        self._log(f"{title}: {message}")
+        try:
+            if self._tray_icon is not None:
+                self._tray_icon.notify(message, title)
+        except Exception:
+            pass
+
     def refresh_adapters(self) -> None:
         if self._busy:
             return
@@ -641,7 +702,7 @@ class DarkbinaryApp(ctk.CTk):
         self._set_status(t("loading_adapters", self.lang))
 
         def work() -> None:
-            err: str | None = None
+            err = None
             adapters: list[AdapterInfo] = []
             try:
                 adapters = discover_adapters()
@@ -655,49 +716,64 @@ class DarkbinaryApp(ctk.CTk):
         self._busy = False
         if err:
             self._set_status(err)
-            self._log(f"ERROR discover: {err}")
             return
-
         self.adapters = adapters
         if self.snapshot is None and adapters:
             try:
                 self.snapshot = capture_metrics([a.interface_index for a in adapters])
-                self._log(
-                    f"Snapshot metric ({self.snapshot.captured_at}): "
-                    + ", ".join(f"{i}={m}" for i, m in self.snapshot.metrics.items())
-                )
-            except Exception as exc:  # noqa: BLE001
-                self._log(f"snapshot warn: {exc}")
-
+            except Exception:
+                pass
         defaults = assign_router_labels(adapters, self.lang)
         for card in (self.card_a, self.card_b):
             card.clear()
-
         for i, adapter in enumerate(adapters[:2]):
             saved = self.settings.get_label(adapter.key, "")
-            # Reset legacy personal defaults if still hanging around
             legacy = {"indihome optic", "myrepublic air", "tautan lan", "tautan wi-fi", "tautan wi‑fi"}
             if saved.strip().lower() in legacy:
                 saved = ""
             label = saved or defaults.get(adapter.key) or adapter.suggested_label(lang=self.lang, index=i + 1)
             (self.card_a, self.card_b)[i].bind_adapter(adapter, label)
-
         count = len(adapters)
-        if count == 0:
-            self._set_status(t("links_none", self.lang))
-        else:
-            self._set_status(t("links_detected", self.lang, count=count))
+        self._set_status(t("links_none", self.lang) if count == 0 else t("links_detected", self.lang, count=count))
         self._log(f"Refresh: {count}")
+        threading.Thread(target=self._probe_isps, daemon=True).start()
+
+    def _probe_isps(self) -> None:
+        customs = dict(self.settings.data.get("custom_logos") or {})
+        for card in (self.card_a, self.card_b):
+            adapter = card.adapter
+            if not adapter:
+                continue
+            try:
+                probe = probe_adapter_isp(
+                    ipv4=adapter.ipv4,
+                    media=adapter.media,
+                    alias=adapter.alias,
+                    description=adapter.description,
+                    label=card.label_var.get(),
+                )
+                custom = Path(customs[adapter.key]) if adapter.key in customs else None
+                self.after(
+                    0,
+                    lambda c=card, p=probe, custom=custom: c.apply_isp(
+                        p.provider.id, p.isp_name or p.provider.name, p.public_ip, custom
+                    ),
+                )
+                self.after(0, lambda p=probe, a=adapter: self._log(
+                    f"ISP {a.alias}: {p.provider.name} ({p.source})" + (f" ip={p.public_ip}" if p.public_ip else "")
+                ))
+            except Exception as exc:  # noqa: BLE001
+                self.after(0, lambda e=exc: self._log(f"ISP probe warn: {e}"))
 
     def rename_adapter(self, adapter: AdapterInfo, label: str) -> None:
         defaults = assign_router_labels(self.adapters, self.lang)
         clean = label.strip() or defaults.get(adapter.key) or adapter.suggested_label(lang=self.lang)
         self.settings.set_label(adapter.key, clean)
-        self._log(f"{adapter.alias} → {clean}")
         self._set_status(t("label_saved", self.lang, label=clean))
         for card in (self.card_a, self.card_b):
             if card.adapter and card.adapter.key == adapter.key:
                 card.bind_adapter(adapter, clean)
+        threading.Thread(target=self._probe_isps, daemon=True).start()
 
     def set_primary(self, adapter: AdapterInfo) -> None:
         if not self.admin:
@@ -705,22 +781,21 @@ class DarkbinaryApp(ctk.CTk):
             return
         if self._busy:
             return
-        defaults = assign_router_labels(self.adapters, self.lang)
-        label = self.settings.get_label(adapter.key, "") or defaults.get(adapter.key) or adapter.alias
-        ok = messagebox.askyesno(
+        label = self.settings.get_label(adapter.key, "") or adapter.alias
+        if not messagebox.askyesno(
             t("confirm_primary_title", self.lang),
             t("confirm_primary_body", self.lang, label=label, alias=adapter.alias, ip=adapter.ipv4),
-        )
-        if not ok:
+        ):
             return
         self._busy = True
         others = [a.interface_index for a in self.adapters if a.interface_index != adapter.interface_index]
 
         def work() -> None:
-            err: str | None = None
+            err = None
             logs: list[str] = []
             try:
                 logs = apply_primary(adapter.interface_index, others)
+                self._failover.note_switch(adapter.interface_index)
             except Exception as exc:  # noqa: BLE001
                 err = str(exc)
             self.after(0, lambda: self._on_primary_done(label, logs, err))
@@ -734,7 +809,7 @@ class DarkbinaryApp(ctk.CTk):
         if err:
             messagebox.showerror("Error", err)
             return
-        self._set_status(label)
+        self._notify("Darkbinary", f"Jalur utama: {label}")
         self.refresh_adapters()
 
     def revert(self) -> None:
@@ -744,15 +819,13 @@ class DarkbinaryApp(ctk.CTk):
         if not self.snapshot or not self.snapshot.metrics:
             messagebox.showinfo(t("revert_title", self.lang), t("no_snapshot", self.lang))
             return
-        if self._busy:
-            return
         if not messagebox.askyesno(t("revert_title", self.lang), t("revert_body", self.lang)):
             return
         self._busy = True
         snap = self.snapshot
 
         def work() -> None:
-            err: str | None = None
+            err = None
             logs: list[str] = []
             try:
                 logs = restore_metrics(snap)
@@ -771,6 +844,34 @@ class DarkbinaryApp(ctk.CTk):
             return
         self.refresh_adapters()
 
+    def export_logs(self) -> None:
+        path = export_action_log(self.action_log)
+        self._log(f"Export log: {path}")
+        messagebox.showinfo("Export", str(path))
+
+    def export_health(self) -> None:
+        rows = []
+        for card in (self.card_a, self.card_b):
+            if not card.adapter:
+                continue
+            h = card._last_health
+            rows.append(
+                {
+                    "label": card.label_var.get(),
+                    "media": card.adapter.media,
+                    "ipv4": card.adapter.ipv4,
+                    "public_ip": card.public_ip,
+                    "provider": card.provider_name,
+                    "latency_ms": "" if not h or h.latency_ms is None else f"{h.latency_ms:.1f}",
+                    "jitter_ms": "" if not h or h.jitter_ms is None else f"{h.jitter_ms:.1f}",
+                    "loss_pct": "" if not h else f"{h.loss_pct:.0f}",
+                    "score": f"{card.score:.1f}",
+                }
+            )
+        path = export_health_report(rows)
+        self._log(f"Export health: {path}")
+        messagebox.showinfo("Export", str(path))
+
     def check_updates(self) -> None:
         threading.Thread(target=self._check_updates_worker, daemon=True).start()
 
@@ -786,21 +887,9 @@ class DarkbinaryApp(ctk.CTk):
         except Exception as e:  # noqa: BLE001
             self.after(0, self._check_updates_done, None, f"https://github.com/{repo}/releases", str(e), "", "")
 
-    def _check_updates_done(
-        self,
-        remote: Optional[str],
-        url: str,
-        error: Optional[str],
-        setup_url: str = "",
-        zip_url: str = "",
-    ) -> None:
+    def _check_updates_done(self, remote, url, error, setup_url="", zip_url="") -> None:
         if error and remote is None:
-            if error == "NO_RELEASE":
-                messagebox.showinfo("Update", f"v{self.version}")
-            else:
-                messagebox.showwarning("Update", error)
-                if messagebox.askyesno("Update", url):
-                    webbrowser.open(url)
+            messagebox.showinfo("Update", f"v{self.version}" if error == "NO_RELEASE" else error)
             return
         remote = remote or ""
         if remote and version_tuple(remote) > version_tuple(self.version):
@@ -809,48 +898,34 @@ class DarkbinaryApp(ctk.CTk):
                 if not asset:
                     webbrowser.open(url)
                     return
-                threading.Thread(
-                    target=self._download_update_worker,
-                    args=(asset, bool(setup_url), remote),
-                    daemon=True,
-                ).start()
-            elif messagebox.askyesno("Update", url):
-                webbrowser.open(url)
+                threading.Thread(target=self._download_update_worker, args=(asset, bool(setup_url), remote), daemon=True).start()
         else:
             messagebox.showinfo("Update", f"Darkbinary v{self.version}")
 
     def _download_update_worker(self, url: str, is_setup: bool, remote: str) -> None:
         try:
-            def prog(pct: int) -> None:
-                self.after(0, lambda: self._set_status(f"{pct}%"))
-
-            dest = download_asset(url, remote=remote, progress=prog)
+            dest = download_asset(url, remote=remote)
             self.after(0, self._download_update_done, dest, is_setup, None)
         except Exception as e:  # noqa: BLE001
             self.after(0, self._download_update_done, None, is_setup, str(e))
 
-    def _download_update_done(self, path: Optional[Path], is_setup: bool, error: Optional[str]) -> None:
+    def _download_update_done(self, path, is_setup, error) -> None:
         if error or path is None:
             messagebox.showerror("Update", error or "fail")
             return
-        if is_setup or path.suffix.lower() == ".exe":
-            if messagebox.askyesno("Update", str(path)):
-                subprocess.Popen([str(path)], shell=True)
-        else:
-            messagebox.showinfo("Update", str(path))
-            webbrowser.open(path.parent.as_uri())
+        if messagebox.askyesno("Update", str(path)):
+            subprocess.Popen([str(path)], shell=True)
 
     def _maybe_check_updates_silent(self) -> None:
         if not self.settings.data.get("check_updates", True):
             return
 
         def work() -> None:
-            repo = str(self.settings.data.get("github_repo") or DEFAULT_REPO)
             try:
-                data = fetch_latest(repo)
-                tag, _html, _s, _z = pick_assets(data)
+                data = fetch_latest(str(self.settings.data.get("github_repo") or DEFAULT_REPO))
+                tag, *_ = pick_assets(data)
                 if tag and version_tuple(tag) > version_tuple(self.version):
-                    self.after(0, lambda: self._set_status(f"v{tag}"))
+                    self.after(0, lambda: self._set_status(f"Update v{tag} tersedia"))
             except Exception:
                 return
 
@@ -867,10 +942,8 @@ class DarkbinaryApp(ctk.CTk):
                     self._health_stop.wait(self.settings.health_interval())
                     continue
                 self._health_running = True
-                self.after(0, lambda: self._mark_health_loading(adapters, soft=True))
                 try:
-                    payload = [(a.interface_index, a.ipv4) for a in adapters]
-                    results = check_many(payload, self.settings.ping_targets())
+                    results = check_many([(a.interface_index, a.ipv4) for a in adapters], self.settings.ping_targets())
                     self.after(0, lambda r=results: self._apply_health(r))
                 finally:
                     self._health_running = False
@@ -878,23 +951,77 @@ class DarkbinaryApp(ctk.CTk):
 
         threading.Thread(target=loop, daemon=True).start()
 
-    def _mark_health_loading(self, adapters: list[AdapterInfo], soft: bool = True) -> None:
-        mapping = {a.interface_index for a in adapters}
-        for card in (self.card_a, self.card_b):
-            if card.adapter and card.adapter.interface_index in mapping:
-                if soft and card._last_health is not None:
-                    continue
-                card.set_health(None, loading=True)
-
     def _apply_health(self, results: dict[int, HealthResult]) -> None:
+        scores: dict[int, float] = {}
         for card in (self.card_a, self.card_b):
             if card.adapter and card.adapter.interface_index in results:
                 card.set_health(results[card.adapter.interface_index])
+                scores[card.adapter.interface_index] = card.score
+        if self._auto_mode and self.admin and scores:
+            current = None
+            if self.adapters:
+                # lowest metric = current primary guess
+                current = min(self.adapters, key=lambda a: a.metric if a.metric is not None else 9999).interface_index
+            suggestion = self._failover.suggest(scores, current)
+            if suggestion is not None:
+                target = next((a for a in self.adapters if a.interface_index == suggestion), None)
+                if target:
+                    others = [a.interface_index for a in self.adapters if a.interface_index != target.interface_index]
+                    try:
+                        apply_primary(target.interface_index, others)
+                        self._failover.note_switch(target.interface_index)
+                        self._notify("Failover", f"Beralih ke {target.alias}")
+                        self.refresh_adapters()
+                    except Exception as exc:
+                        self._log(f"Failover gagal: {exc}")
 
-    def _on_close(self) -> None:
+    def _setup_tray(self) -> None:
+        if not self.settings.data.get("minimize_to_tray", True):
+            return
         try:
-            self.settings.update(window_geometry=self.geometry())
+            import pystray
+            from PIL import Image as PILImage
+        except ImportError:
+            self._log("pystray belum terpasang — tray nonaktif")
+            return
+        icon_path = _assets_dir() / "app_icon.png"
+        image = PILImage.open(icon_path) if icon_path.exists() else PILImage.new("RGB", (64, 64), "#0EA5E9")
+
+        def show(_icon=None, _item=None) -> None:
+            self.after(0, self._show_from_tray)
+
+        def quit_app(_icon=None, _item=None) -> None:
+            self.after(0, self._force_quit)
+
+        menu = pystray.Menu(
+            pystray.MenuItem("Tampilkan Darkbinary", show, default=True),
+            pystray.MenuItem("Keluar", quit_app),
+        )
+        self._tray_icon = pystray.Icon("Darkbinary", image, "Darkbinary", menu)
+        threading.Thread(target=self._tray_icon.run, daemon=True).start()
+
+    def _show_from_tray(self) -> None:
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def _on_close_request(self) -> None:
+        if self.settings.data.get("minimize_to_tray", True) and self._tray_icon is not None and not self._closing:
+            self.withdraw()
+            self._notify("Darkbinary", "Berjalan di system tray")
+            return
+        self._force_quit()
+
+    def _force_quit(self) -> None:
+        self._closing = True
+        try:
+            self.settings.update(window_geometry=self.geometry(), auto_mode=self._auto_mode)
         except Exception:
             pass
         self._health_stop.set()
+        try:
+            if self._tray_icon is not None:
+                self._tray_icon.stop()
+        except Exception:
+            pass
         self.destroy()
