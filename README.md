@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Dark-StarFace/Darkbinary/releases/latest"><img src="https://img.shields.io/badge/download-v0.3.3-0D9488?style=for-the-badge" alt="Download v0.3.3" /></a>
+  <a href="https://github.com/Dark-StarFace/Darkbinary/releases/latest"><img src="https://img.shields.io/badge/download-v0.3.4-0D9488?style=for-the-badge" alt="Download v0.3.4" /></a>
   <img src="https://img.shields.io/badge/platform-Windows-1E293B?style=for-the-badge" alt="Windows" />
   <img src="https://img.shields.io/badge/license-MIT-3B82F6?style=for-the-badge" alt="MIT" />
 </p>
@@ -57,7 +57,9 @@ From [Releases](https://github.com/Dark-StarFace/Darkbinary/releases/latest):
 
 | File | Use |
 |------|-----|
-| `Darkbinary-Portable-*.zip` | Unzip → run `Darkbinary.exe` |
+| `Darkbinary-Portable-*.zip` | **Extract the whole folder** → run `Darkbinary\Darkbinary.exe` |
+
+Important: do **not** double-click the `.exe` from inside the Windows ZIP preview. You need the `_internal` folder next to the exe (see `BACA_INI.txt` in the zip).
 
 First launch creates **Start Menu** shortcuts (including **Darkbinary (Admin)** for route changes).
 

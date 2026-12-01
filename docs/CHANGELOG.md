@@ -15,6 +15,15 @@ Per-release detail files under `docs/release_notes_v*.md` are kept for history; 
 
 ---
 
+## [0.3.4] — 2026-12-01 · *patch*
+
+- Portable packaging: ZIP contains the whole `Darkbinary\` folder + `BACA_INI.txt`
+- Build checks that `encodings` is present in `base_library.zip` before shipping
+- Fixes “Failed to import encodings module” when users run the `.exe` without `_internal` (e.g. from inside the ZIP window)
+- Download: `Darkbinary-Portable-0.3.4.zip`
+
+---
+
 ## [0.3.3] — 2026-12-01 · *patch*
 
 - Tray quick switch (primary link / restore defaults)
