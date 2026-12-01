@@ -144,11 +144,8 @@ class AdapterCard(ctk.CTkFrame):
         self.metric_lbl = ctk.CTkLabel(self, textvariable=self.metric_var, justify="left", anchor="w", text_color=colors["muted"])
         self.metric_lbl.pack(fill="x", padx=14, pady=(0, 4))
 
-        spark_host = ctk.CTkFrame(self, fg_color=colors["panel2"], corner_radius=8, height=44)
-        spark_host.pack(fill="x", padx=14, pady=(0, 8))
-        spark_host.pack_propagate(False)
-        self.spark = Sparkline(spark_host, width=280, height=36, color=colors["teal"], bg=colors["panel2"])
-        self.spark.pack(padx=6, pady=4)
+        self.spark = Sparkline(self, width=280, height=36, color=colors["teal"], bg=colors["panel2"])
+        self.spark.pack(fill="x", padx=14, pady=(0, 8))
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.pack(fill="x", padx=14, pady=(0, 14))
@@ -243,7 +240,7 @@ class AdapterCard(ctk.CTkFrame):
         self.health_label.configure(text_color=color)
         if result.latency_ms is not None:
             self.spark.set_color(c["teal"])
-            self.spark.configure(bg=c["panel2"])
+            self.spark.set_bg(c["panel2"])
             self.spark.push(result.latency_ms)
 
 
