@@ -10,6 +10,6 @@ venv/
 *.log
 dist/
 build/
-*.spec
+release/
 .DS_Store
 Thumbs.db

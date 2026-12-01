@@ -1,8 +1,8 @@
-# Rencana App — Dual Link
+﻿# Rencana App — Darkbinary
 
 ## Nama kerja
 
-- **Dual Link** (folder & brand sementara)
+- **Darkbinary** (folder & brand sementara)
 - Alternatif nanti: TwinPipe, DualPath, NetSplit, DuaKabel, LinkTwin
 
 Jangan rename massal sebelum MVP jalan.
@@ -46,7 +46,7 @@ App desktop Windows (Admin optional/wajib tergantung fitur) yang:
 
 ```
 ┌─────────────────────────────────────────┐
-│  Dual Link UI (Python GUI / CustomTkinter│
+│  Darkbinary UI (Python GUI / CustomTkinter│
 │  atau PySide — pilih di MVP)             │
 ├─────────────────────────────────────────┤
 │  Policy Engine                           │
@@ -64,7 +64,7 @@ App desktop Windows (Admin optional/wajib tergantung fitur) yang:
 └─────────────────────────────────────────┘
 ```
 
-Hardware dual-WAN router **bukan kompetitor yang dilawan** — Dual Link untuk “tanpa beli router dulu / kontrol per-PC”. Kalau user sudah punya Omada/GL.iNet dual-WAN, app bisa jadi pelengkap atau mode read-only.
+Hardware dual-WAN router **bukan kompetitor yang dilawan** — Darkbinary untuk “tanpa beli router dulu / kontrol per-PC”. Kalau user sudah punya Omada/GL.iNet dual-WAN, app bisa jadi pelengkap atau mode read-only.
 
 ## Roadmap
 

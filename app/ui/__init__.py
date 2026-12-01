@@ -1,3 +1,3 @@
-from .main_window import DualLinkApp
+from .main_window import DarkbinaryApp
 
-__all__ = ["DualLinkApp"]
+__all__ = ["DarkbinaryApp"]

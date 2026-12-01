@@ -2,8 +2,17 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
+
+from app.themes import DEFAULT_APPEARANCE, DEFAULT_THEME, THEME_IDS
+from app.updater import DEFAULT_REPO
+
+
+def app_dir() -> Path:
+    base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    return base / "Darkbinary"
 
 
 def default_settings() -> dict[str, Any]:
@@ -16,19 +25,35 @@ def default_settings() -> dict[str, Any]:
             "ethernet": "Indihome Optic",
             "wifi": "MyRepublic Air",
         },
+        "appearance": DEFAULT_APPEARANCE,
+        "theme": DEFAULT_THEME,
+        "check_updates": True,
+        "github_repo": DEFAULT_REPO,
+        "window_geometry": "960x700",
     }
 
 
 class SettingsStore:
-    """Persist label & preferensi di %LOCALAPPDATA%\\DualLink\\settings.json."""
+    """Persist preferensi di %LOCALAPPDATA%\\Darkbinary\\settings.json."""
 
     def __init__(self, path: Path | None = None) -> None:
         if path is None:
-            base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-            path = base / "DualLink" / "settings.json"
+            path = app_dir() / "settings.json"
         self.path = path
         self.data = default_settings()
+        self._maybe_migrate_from_duallink()
         self.load()
+
+    def _maybe_migrate_from_duallink(self) -> None:
+        if self.path.exists():
+            return
+        old = Path(os.environ.get("LOCALAPPDATA", "")) / "DualLink" / "settings.json"
+        if old.is_file():
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(old, self.path)
+            except OSError:
+                pass
 
     def load(self) -> None:
         if not self.path.exists():
@@ -40,6 +65,10 @@ class SettingsStore:
                 merged.update(raw)
                 if "labels" not in merged or not isinstance(merged["labels"], dict):
                     merged["labels"] = {}
+                if merged.get("theme") not in THEME_IDS:
+                    merged["theme"] = DEFAULT_THEME
+                if merged.get("appearance") not in {"light", "dark"}:
+                    merged["appearance"] = DEFAULT_APPEARANCE
                 self.data = merged
         except (OSError, json.JSONDecodeError, TypeError):
             self.data = default_settings()
@@ -50,6 +79,10 @@ class SettingsStore:
             json.dumps(self.data, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+
+    def update(self, **kwargs: Any) -> None:
+        self.data.update(kwargs)
+        self.save()
 
     def get_label(self, adapter_key: str, fallback: str = "") -> str:
         labels = self.data.get("labels") or {}

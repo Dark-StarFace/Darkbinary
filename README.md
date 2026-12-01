@@ -1,61 +1,58 @@
-# Dual Link
+# Darkbinary
 
-Aplikasi Windows untuk memakai **dua koneksi internet** (contoh: Indihome LAN + MyRepublic WiFi) dengan monitor kesehatan link dan pilih ISP utama 1 klik.
+Saudara Darklyra & DarkAstra. Aplikasi Windows untuk **monitor dua ISP** dan **pilih jalur utama** 1 klik (LAN + WiFi / dual adapter).
 
-**Status:** MVP Fase 1 — monitor + label + Manual metric + Revert.  
-Mode Otomatis & Per-app: fase berikutnya (belum diimplementasi).
+**Status:** MVP Fase 1 (v0.2.0) — monitor + label + Manual metric + Revert + tema + in-app update.  
+Mode Otomatis & Per-app: fase berikutnya.
 
 ## Kasus pengguna
 
-- Indihome kabel optic ~20 Mbps → latency/jitter lebih stabil (cocok game).
-- MyRepublic Air FWA ~100 Mbps → bandwidth besar (cocok download/update Steam).
-- Setup saat ini yang didukung baik: **1 LAN + 1 WiFi** (keduanya harus punya gateway IPv4).
+- Indihome optic (LAN) → latency lebih stabil (game).
+- MyRepublic Air FWA (WiFi) → bandwidth besar (download Steam).
+- Setup umum: **1 LAN + 1 WiFi**, keduanya punya gateway IPv4.
 
-## Mode
+## Cara jalanin
 
-| Mode | Status |
-|---|---|
-| **Manual** | MVP — kunci semua traffic default ke satu ISP via interface metric |
-| **Otomatis** | Menyusul — failover / skor stabilitas |
-| **Per-app** | Menyusul — hati-hati anti-cheat |
+### Paling nyaman (setelah build)
 
-## Cara jalanin (Windows)
+- `Buka Darkbinary.bat` — monitor / label  
+- `Buka Darkbinary (Admin).bat` — bisa ganti ISP utama + pulihkan default  
+- Atau langsung: `dist\Darkbinary\Darkbinary.exe`
 
-1. Pastikan Python 3.11+ terpasang.
-2. Double-click `Buka Dual Link.bat`  
-   (atau: `python -m pip install -r requirements.txt` lalu `python app/main.py`)
-3. Untuk **Pakai ini sebagai utama** / **Pulihkan default**: klik kanan bat → **Run as administrator**.
+### Dev
 
-Label ISP tersimpan di `%LOCALAPPDATA%\DualLink\settings.json`.
+```bat
+python -m pip install -r requirements.txt
+python darkbinary_app.py
+```
+
+### Build exe + portable zip
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build_release.ps1
+```
+
+Hasil: `dist\Darkbinary\Darkbinary.exe` dan `release\Darkbinary-Portable-<ver>.zip`.
 
 ## Fitur MVP
 
-- Deteksi adapter Up yang punya gateway
-- Label kustom (default hint: Ethernet → Indihome Optic, WiFi → MyRepublic Air)
-- Health: latency / jitter / loss (ping `-S` source IP)
-- Set interface metric + log aksi
-- Revert ke snapshot metric saat app start
-- Deteksi Admin; tanpa Admin UI tetap hidup, aksi route ditolak jelas
+- Deteksi adapter Up + gateway (LAN/WiFi)
+- Label kustom (tersimpan di `%LOCALAPPDATA%\Darkbinary\`)
+- Health: latency / jitter / loss
+- Manual set interface metric + Revert snapshot
+- Tema gelap/terang + aksen (pola Darklyra)
+- Pengaturan, Cara pakai, Tentang
+- In-app update dari GitHub Releases (Setup/Portable)
+- Deteksi Admin
 
-## Struktur
+## Update untuk temen
 
-```
-Dual Link/
-  app/
-    main.py
-    ui/
-    net/
-    storage/
-  requirements.txt
-  Buka Dual Link.bat
-  Spek MVP.md
-  Rencana App.md
-  Riset/
-  Referensi/
-```
+1. Release pertama: share `Darkbinary-Portable-*.zip` atau Setup  
+2. Next update: cukup **Bantuan → Periksa pembaruan** (atau tombol Cek update)  
+3. App unduh asset terbaru dari [Releases](https://github.com/Dark-StarFace/Darkbinary/releases)
 
 ## Catatan jujur
 
-Ini **bukan** bonding 20+100 Mbps jadi satu stream. Dual Link mengalihkan / memprioritaskan jalur Windows. True bonding = router dual-WAN / multipath VPN.
+Bukan bonding 20+100 jadi satu TCP stream. Darkbinary **mengalihkan / memprioritaskan** jalur Windows. True bonding = router dual-WAN / multipath VPN.
 
-Lihat `Spek MVP.md` dan `Riset/Teknis Windows.md` sebelum menambah fitur dalam.
+Lihat `Spek MVP.md` dan `Riset/Teknis Windows.md`.

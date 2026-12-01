@@ -1,4 +1,4 @@
-# Riset teknis — Dual Link di Windows
+﻿# Riset teknis — Darkbinary di Windows
 
 Dokumen ini agar agent **tidak overpromise**. Update kalau ada temuan baru.
 
@@ -100,7 +100,7 @@ Contoh desire:
 ### Opsi D — Router dual-WAN + policy route by IP/port
 
 - PC tetap “bodoh”; router yang pintar.
-- Dual Link nanti bisa cuma **dashboard rekomendasi** (“untuk Valorant pakai port/IP ini”).
+- Darkbinary nanti bisa cuma **dashboard rekomendasi** (“untuk Valorant pakai port/IP ini”).
 
 **Rekomendasi produk:**  
 Fase 3 mulai dari **launcher berlabel** (start Steam bound ke FWA) + dokumentasi jujur. Valorant: uji hati-hati; default saran “pakai Manual Indihome saat mabar” kalau bind bermasalah.

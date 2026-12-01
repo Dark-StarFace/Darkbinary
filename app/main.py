@@ -12,10 +12,9 @@ def _ensure_path() -> None:
 
 def main() -> None:
     _ensure_path()
-    from app.ui.main_window import DualLinkApp
+    from darkbinary_app import main as run
 
-    app = DualLinkApp()
-    app.mainloop()
+    run()
 
 
 if __name__ == "__main__":

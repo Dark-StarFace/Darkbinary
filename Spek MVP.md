@@ -1,4 +1,4 @@
-# Spek MVP — Dual Link (Fase 1)
+﻿# Spek MVP — Darkbinary (Fase 1)
 
 Bangun **hanya** ini dulu. Jangan loncat ke per-app routing sebelum Manual + Monitor stabil.
 
@@ -24,7 +24,7 @@ User dengan 2 adapter internet bisa:
 - Enumerasi interface IPv4 yang **Up** dan punya gateway (atau default route candidate).
 - Tampilkan: nama Windows, deskripsi, IP, gateway, MAC singkat, status.
 - User bisa **rename label**: `Indihome Optic`, `MyRepublic Air`.
-- Simpan label ke `%LOCALAPPDATA%\DualLink\settings.json`.
+- Simpan label ke `%LOCALAPPDATA%\Darkbinary\settings.json`.
 
 ### 2. Health check
 
@@ -72,7 +72,7 @@ User dengan 2 adapter internet bisa:
 ## Struktur folder kode (saat mulai build)
 
 ```
-Dual Link/
+Darkbinary/
   README.md
   Rencana App.md
   Spek MVP.md
@@ -84,7 +84,7 @@ Dual Link/
     net/
     storage/
   requirements.txt
-  Buka Dual Link.bat
+  Buka Darkbinary.bat
 ```
 
 ## Kriteria selesai MVP
