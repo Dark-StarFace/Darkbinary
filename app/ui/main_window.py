@@ -47,6 +47,7 @@ from app.themes import (
 from app.ui.sparkline import Sparkline
 from app.updater import (
     DEFAULT_REPO,
+    classify_bump,
     download_asset,
     fetch_latest,
     pick_assets,
@@ -1189,18 +1190,57 @@ class DarkbinaryApp(ctk.CTk):
 
     def _check_updates_done(self, remote, url, error, setup_url="", zip_url="") -> None:
         if error and remote is None:
-            messagebox.showinfo("Update", f"v{self.version}" if error == "NO_RELEASE" else error)
+            if error == "NO_RELEASE":
+                messagebox.showinfo("Update", f"Belum ada release.\nVersi sekarang: v{self.version}")
+            else:
+                if messagebox.askyesno("Update", f"Gagal cek update:\n{error}\n\nBuka halaman Releases?"):
+                    webbrowser.open(url)
             return
         remote = remote or ""
         if remote and version_tuple(remote) > version_tuple(self.version):
-            if messagebox.askyesno("Update", f"{self.version} → {remote}"):
+            kind = classify_bump(self.version, remote)
+            if kind == "major":
+                body = (
+                    f"Update BESAR tersedia\n\n"
+                    f"Sekarang: v{self.version}\nTerbaru: v{remote}\n\n"
+                    f"Ada perubahan penting — disarankan baca Changelog dulu.\n"
+                    f"Unduh portable sekarang?"
+                )
+            elif kind == "minor":
+                body = (
+                    f"Fitur baru (minor)\n\n"
+                    f"Sekarang: v{self.version}\nTerbaru: v{remote}\n\n"
+                    f"Alur tetap sama — unduh & ganti folder portable seperti biasa?\n"
+                    f"(Mekanisme sama seperti update minor Darklyra.)"
+                )
+            else:
+                body = (
+                    f"Perbaikan / patch\n\n"
+                    f"Sekarang: v{self.version}\nTerbaru: v{remote}\n\n"
+                    f"Unduh update sekarang?"
+                )
+            if messagebox.askyesno("Update Darkbinary", body):
                 asset = setup_url or zip_url
                 if not asset:
+                    messagebox.showinfo("Update", "Release belum punya file portable/installer.")
                     webbrowser.open(url)
                     return
-                threading.Thread(target=self._download_update_worker, args=(asset, bool(setup_url), remote), daemon=True).start()
+                if kind == "major" and messagebox.askyesno(
+                    "Changelog",
+                    "Buka Changelog / Releases di browser sebelum mengunduh?",
+                ):
+                    webbrowser.open(url)
+                self._set_status(f"Mengunduh v{remote}…")
+                threading.Thread(
+                    target=self._download_update_worker,
+                    args=(asset, bool(setup_url), remote),
+                    daemon=True,
+                ).start()
+            elif messagebox.askyesno("Update", "Buka halaman Releases saja?"):
+                webbrowser.open(url)
         else:
-            messagebox.showinfo("Update", f"Darkbinary v{self.version}")
+            remote_bit = f" (remote: v{remote})" if remote else ""
+            messagebox.showinfo("Update", f"Sudah versi terbaru.\n\nv{self.version}{remote_bit}")
 
     def _download_update_worker(self, url: str, is_setup: bool, remote: str) -> None:
         try:
@@ -1211,10 +1251,31 @@ class DarkbinaryApp(ctk.CTk):
 
     def _download_update_done(self, path, is_setup, error) -> None:
         if error or path is None:
-            messagebox.showerror("Update", error or "fail")
+            messagebox.showerror("Update", f"Gagal mengunduh:\n{error or 'unknown'}")
             return
-        if messagebox.askyesno("Update", str(path)):
-            subprocess.Popen([str(path)], shell=True)
+        path = Path(path)
+        if is_setup:
+            if messagebox.askyesno(
+                "Update",
+                f"Unduhan siap:\n{path}\n\nJalankan installer sekarang?\nAplikasi akan ditutup.",
+            ):
+                try:
+                    subprocess.Popen([str(path)], shell=False)
+                except Exception as exc:  # noqa: BLE001
+                    messagebox.showerror("Update", str(exc))
+                    return
+                self._force_quit()
+            return
+        # Portable ZIP — buka folder (pola Darklyra), user extract sendiri
+        if messagebox.askyesno(
+            "Update",
+            f"Portable ZIP siap:\n{path}\n\n"
+            "Buka folder unduhan? Extract ZIP lalu ganti folder Darkbinary lama.",
+        ):
+            try:
+                os.startfile(path.parent)  # type: ignore[attr-defined]
+            except OSError:
+                webbrowser.open(path.parent.as_uri())
 
     def _maybe_check_updates_silent(self) -> None:
         if not self.settings.data.get("check_updates", True):

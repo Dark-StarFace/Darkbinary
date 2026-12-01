@@ -16,7 +16,7 @@ DEFAULT_REPO = "Dark-StarFace/Darkbinary"
 
 def version_tuple(v: str) -> tuple[int, ...]:
     parts: list[int] = []
-    for chunk in v.lstrip("v").split("."):
+    for chunk in v.lstrip("v").replace("-", ".").split("."):
         num = ""
         for ch in chunk:
             if ch.isdigit():
@@ -25,6 +25,23 @@ def version_tuple(v: str) -> tuple[int, ...]:
                 break
         parts.append(int(num) if num else 0)
     return tuple(parts or [0])
+
+
+def _pad3(v: tuple[int, ...]) -> tuple[int, int, int]:
+    nums = list(v) + [0, 0, 0]
+    return int(nums[0]), int(nums[1]), int(nums[2])
+
+
+def classify_bump(local: str, remote: str) -> str:
+    """Return ``major`` | ``minor`` | ``patch`` (Darklyra-style semver intent)."""
+    a, b = _pad3(version_tuple(local)), _pad3(version_tuple(remote))
+    if b <= a:
+        return "patch"
+    if b[0] > a[0]:
+        return "major"
+    if b[1] > a[1]:
+        return "minor"
+    return "patch"
 
 
 def fetch_latest(repo: str = DEFAULT_REPO, timeout: int = 12) -> dict:
