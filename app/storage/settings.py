@@ -21,11 +21,9 @@ def default_settings() -> dict[str, Any]:
         "ping_targets": ["1.1.1.1", "8.8.8.8"],
         "health_interval_sec": 5,
         "potato_mode": False,
-        # Hint generik — user bisa ganti sendiri di label kartu
-        "preferred_hints": {
-            "ethernet": "Tautan LAN",
-            "wifi": "Tautan Wi‑Fi",
-        },
+        # Hint generik — numbering diisi saat discover (Router LAN 1, Wi-Fi 1, …)
+        "preferred_hints": {},
+
         "appearance": DEFAULT_APPEARANCE,
         "theme": DEFAULT_THEME,
         "language": "id",
@@ -36,8 +34,11 @@ def default_settings() -> dict[str, Any]:
 
 
 _LEGACY_HINTS = {
-    "indihome optic": "Tautan LAN",
-    "myrepublic air": "Tautan Wi‑Fi",
+    "indihome optic": "",
+    "myrepublic air": "",
+    "tautan lan": "",
+    "tautan wi‑fi": "",
+    "tautan wi-fi": "",
 }
 
 

@@ -56,7 +56,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "open_settings_folder": "Buka folder pengaturan",
         "save": "Simpan",
         "cancel": "Batal",
+        "settings_done": "Selesai",
         "howto_title": "Cara pakai — Darkbinary",
+        "default_lan": "Router LAN {index}",
+        "default_wifi": "Router Wi-Fi {index}",
+
         "about_title": "Tentang Darkbinary",
         "about_body": (
             "Darkbinary\n"
@@ -96,7 +100,8 @@ STRINGS: dict[str, dict[str, str]] = {
             "   • Monitor & label: tidak wajib administrator\n"
             "   • Ubah jalur utama / pulihkan default: Mode administrator\n\n"
             "3. Di setiap kartu tautan:\n"
-            "   • Beri label penyedia (Indihome, MyRepublic, Biznet, XL, dll.)\n"
+            "   • Default: Router LAN 1 / Router Wi-Fi 1 (bisa diganti)\n"
+            "   • Pilih penyedia dari menu (logo resmi IndiHome, MyRepublic, dll.)\n"
             "   • Pantau latency, jitter, dan packet loss\n\n"
             "4. Mode Manual:\n"
             "   • “Pakai ini sebagai utama” sebelum bermain atau mengunduh\n"
@@ -166,7 +171,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "open_settings_folder": "Open settings folder",
         "save": "Save",
         "cancel": "Cancel",
+        "settings_done": "Done",
         "howto_title": "How to use — Darkbinary",
+        "default_lan": "LAN Router {index}",
+        "default_wifi": "Wi-Fi Router {index}",
+
         "about_title": "About Darkbinary",
         "about_body": (
             "Darkbinary\n"
@@ -206,7 +215,8 @@ STRINGS: dict[str, dict[str, str]] = {
             "   • Monitor & labels: administrator not required\n"
             "   • Change primary path / restore defaults: Administrator mode\n\n"
             "3. On each link card:\n"
-            "   • Label your provider (Indihome, MyRepublic, Biznet, XL, etc.)\n"
+            "   • Defaults: LAN Router 1 / Wi-Fi Router 1 (editable)\n"
+            "   • Pick a provider from the menu (official IndiHome, MyRepublic logos, etc.)\n"
             "   • Watch latency, jitter, and packet loss\n\n"
             "4. Manual mode:\n"
             "   • “Use as primary” before gaming or downloading\n"

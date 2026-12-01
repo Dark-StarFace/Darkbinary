@@ -1,0 +1,5 @@
+Official ISP logo PNGs under official/ are sourced from the idn-finlogos package
+(CDN: cdn.jsdelivr.net/npm/idn-finlogos@2).
+
+Artwork licensing follows idn-finlogos (CC BY-NC 4.0 for artwork; trademarks remain
+with their respective owners). Intended for identification inside this desktop app.
