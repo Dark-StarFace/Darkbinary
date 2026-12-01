@@ -4,8 +4,10 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import urllib.error
+import uuid
 import webbrowser
 from collections import deque
 from datetime import datetime
@@ -23,12 +25,15 @@ from app.net.adapters import AdapterInfo, discover_adapters
 from app.net.audit import list_established
 from app.net.failover import FailoverEngine
 from app.net.health import HealthResult, check_many
+from app.net.health_history import HistorySample, append_sample, load_samples, prune_old, summarize
 from app.net.isp_detect import probe_adapter_isp
-from app.net.privilege import is_admin
+from app.net.privilege import is_admin, relaunch_as_admin
 from app.net.routes import MetricSnapshot, apply_primary, capture_metrics, restore_metrics
 from app.net.score import link_score, score_label
+from app.net.speedcheck import quick_download_mbps
 from app.profiles import PROFILES, profile_by_id
 from app.providers import assign_router_labels, ensure_provider_badges
+from app.shortcuts import ensure_start_menu_shortcut, is_start_menu_installed, remove_start_menu_shortcut
 from app.startup import is_startup_enabled, set_startup
 from app.storage.settings import SettingsStore, app_dir
 from app.themes import (
@@ -88,6 +93,7 @@ class AdapterCard(ctk.CTkFrame):
         self.provider_asn = ""
         self.provider_org = ""
         self.score = 0.0
+        self.last_mbps: float | None = None
         self._latency_hist: deque[float] = deque(maxlen=40)
 
         self.label_var = ctk.StringVar(value="—")
@@ -225,6 +231,7 @@ class AdapterCard(ctk.CTkFrame):
         self.provider_asn = ""
         self.provider_org = ""
         self.score = 0.0
+        self.last_mbps = None
         self.label_var.set(t("adapter_empty", self.lang))
         self.provider_var.set("")
         self.asn_var.set("")
@@ -275,10 +282,11 @@ class AdapterCard(ctk.CTkFrame):
             self.health_var.set(t("health_idle", self.lang))
             return
         self._last_health = result
-        self.score = link_score(result)
+        self.score = link_score(result, mbps=self.last_mbps)
         lat = f"{result.latency_ms:.0f} ms" if result.latency_ms is not None else "—"
         jit = f"{result.jitter_ms:.0f} ms" if result.jitter_ms is not None else "—"
-        self.health_var.set(f"Health: {result.status}  ·  {lat}  ·  jitter {jit}  ·  loss {result.loss_pct:.0f}%")
+        speed = f"  ·  ~{self.last_mbps:.1f} Mbps" if self.last_mbps is not None else ""
+        self.health_var.set(f"Health: {result.status}  ·  {lat}  ·  jitter {jit}  ·  loss {result.loss_pct:.0f}%{speed}")
         self.score_var.set(f"Score: {self.score:.0f} ({score_label(self.score, self.lang)})")
         color = {"Baik": c["ok"], "Lemah": c["warn"], "Mati": c["bad"]}.get(result.status, c["muted"])
         self.health_label.configure(text_color=color)
@@ -319,12 +327,18 @@ class DarkbinaryApp(ctk.CTk):
         self._auto_mode = bool(self.settings.data.get("auto_mode"))
         self._tray_icon = None
         self._closing = False
+        self._last_speed_at = 0.0
+        self._speed_running = False
+        self._history_prune_at = 0.0
+        self._known_adapter_keys: set[str] = set()
+        self._update_available: str = ""
 
         self._build_menubar()
         self._build()
         self.bind("<Escape>", lambda _e: self.close_overlay())
         self.after(100, self.refresh_adapters)
         self.after(400, self._start_health_loop)
+        self.after(800, self._ensure_start_menu)
         self.after(1600, self._maybe_check_updates_silent)
         self.after(2000, self._setup_tray)
         self.protocol("WM_DELETE_WINDOW", self._on_close_request)
@@ -371,6 +385,8 @@ class DarkbinaryApp(ctk.CTk):
         tools_m = tk.Menu(menubar, tearoff=0)
         tools_m.add_command(label="Audit koneksi…", command=self.show_audit)
         tools_m.add_command(label="Launcher per-app…", command=self.show_launcher)
+        tools_m.add_command(label="Riwayat health…", command=self.show_health_history)
+        tools_m.add_command(label="Cek kecepatan sekarang", command=self.run_speed_check_now)
         menubar.add_cascade(label="Alat", menu=tools_m)
 
         view_m = tk.Menu(menubar, tearoff=0)
@@ -404,7 +420,7 @@ class DarkbinaryApp(ctk.CTk):
                 pass
         ctk.CTkLabel(brand, text="Darkbinary", font=ctk.CTkFont(size=26, weight="bold"), text_color=c["text"]).pack(side="left")
 
-        # Admin chip with background (lebih jelas dari teks polos)
+        # Admin chip — klik untuk relaunch elevated (UAC pakai icon Darkbinary.exe)
         if self.admin:
             chip_bg, chip_fg = c["teal_soft"], c["ok"]
             chip_text = t("admin_on", lang)
@@ -412,12 +428,19 @@ class DarkbinaryApp(ctk.CTk):
             chip_bg, chip_fg = "#3F1D0F", "#FDBA74"
             if str(self.settings.data.get("appearance")) == "light":
                 chip_bg, chip_fg = "#FFEDD5", "#9A3412"
-            chip_text = t("admin_off", lang)
-        chip = ctk.CTkFrame(header, fg_color=chip_bg, corner_radius=999)
-        chip.pack(side="right")
-        ctk.CTkLabel(
-            chip, text=chip_text, text_color=chip_fg, font=ctk.CTkFont(size=12, weight="bold")
-        ).pack(padx=14, pady=7)
+            chip_text = "Klik: buka sebagai Admin"
+        self.admin_chip = ctk.CTkButton(
+            header,
+            text=chip_text,
+            fg_color=chip_bg,
+            hover_color=chip_bg,
+            text_color=chip_fg,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            corner_radius=999,
+            width=220,
+            command=self._on_admin_chip,
+        )
+        self.admin_chip.pack(side="right")
 
         # Profiles
         prof = ctk.CTkFrame(self, fg_color=c["panel"], corner_radius=12)
@@ -556,6 +579,18 @@ class DarkbinaryApp(ctk.CTk):
             startup.pack(anchor="w", padx=8, pady=4)
             state["startup"] = startup
 
+            start_menu = ctk.CTkCheckBox(host, text="Tampilkan di Start Menu", text_color=c["text"])
+            if self.settings.data.get("start_menu_shortcut", True) or is_start_menu_installed():
+                start_menu.select()
+            start_menu.pack(anchor="w", padx=8, pady=4)
+            state["start_menu"] = start_menu
+
+            speed = ctk.CTkCheckBox(host, text="Speed check ringan (unduh kecil berkala)", text_color=c["text"])
+            if self.settings.data.get("speed_check_enabled", True):
+                speed.select()
+            speed.pack(anchor="w", padx=8, pady=4)
+            state["speed"] = speed
+
             check_upd = ctk.CTkCheckBox(host, text=t("check_updates_start", lang), text_color=c["text"])
             if self.settings.data.get("check_updates", True):
                 check_upd.select()
@@ -575,6 +610,7 @@ class DarkbinaryApp(ctk.CTk):
             language = "en" if st["language"].get() in {t("lang_en", "id"), t("lang_en", "en"), "English"} else "id"
             tid = next((k for k, v in THEME_LABELS.items() if v == st["theme"].get()), DEFAULT_THEME)
             targets = [p.strip() for p in st["ping"].get().replace(";", ",").split(",") if p.strip()]
+            want_menu = bool(st["start_menu"].get())
             self.settings.update(
                 appearance=appearance,
                 theme=tid,
@@ -582,6 +618,8 @@ class DarkbinaryApp(ctk.CTk):
                 potato_mode=bool(st["potato"].get()),
                 minimize_to_tray=bool(st["tray"].get()),
                 startup=bool(st["startup"].get()),
+                start_menu_shortcut=want_menu,
+                speed_check_enabled=bool(st["speed"].get()),
                 check_updates=bool(st["check_upd"].get()),
                 ping_targets=targets or ["1.1.1.1", "8.8.8.8"],
             )
@@ -589,9 +627,16 @@ class DarkbinaryApp(ctk.CTk):
                 set_startup(bool(st["startup"].get()))
             except Exception as exc:
                 self._log(f"startup warn: {exc}")
+            try:
+                if want_menu:
+                    ensure_start_menu_shortcut()
+                else:
+                    remove_start_menu_shortcut()
+            except Exception as exc:
+                self._log(f"start menu warn: {exc}")
             self.reload_ui()
 
-        self._open_overlay(t("settings_heading", lang), build, width=560, height=620, on_done=save)
+        self._open_overlay(t("settings_heading", lang), build, width=560, height=680, on_done=save)
 
     def reload_ui(self) -> None:
         self.close_overlay()
@@ -654,23 +699,124 @@ class DarkbinaryApp(ctk.CTk):
 
         self._open_overlay("Audit koneksi", build, width=720, height=560)
 
+    def _adapter_choice_labels(self) -> list[tuple[str, AdapterInfo]]:
+        rows: list[tuple[str, AdapterInfo]] = []
+        for i, a in enumerate(self.adapters):
+            card = (self.card_a, self.card_b)[i] if i < 2 else None
+            name = (card.label_var.get() if card else "") or a.alias
+            rows.append((f"{name} · {a.ipv4}", a))
+        return rows
+
+    def _resolve_rule_adapter(self, rule: dict) -> AdapterInfo | None:
+        prefer = str(rule.get("prefer") or "")
+        key = str(rule.get("adapter_key") or "")
+        if key:
+            hit = next((a for a in self.adapters if a.key == key), None)
+            if hit:
+                return hit
+        if prefer in {"ethernet", "wifi"}:
+            return next((a for a in self.adapters if a.media == prefer), None)
+        if self.adapters:
+            return self.adapters[0]
+        return None
+
+    def _launch_via_adapter(self, path: str, adapter: AdapterInfo) -> None:
+        if not self.admin:
+            messagebox.showwarning(t("need_admin_title", self.lang), t("need_admin_body", self.lang))
+            return
+        others = [a.interface_index for a in self.adapters if a.interface_index != adapter.interface_index]
+        apply_primary(adapter.interface_index, others)
+        subprocess.Popen([path], shell=False)
+        recent = [str(p) for p in (self.settings.data.get("launcher_recent") or []) if p]
+        hist = [path] + [p for p in recent if p != path]
+        self.settings.update(launcher_recent=hist[:8])
+        label = self._label_for_adapter(adapter)
+        self._log(f"Launcher: {Path(path).name} via {label}")
+        self._notify("Darkbinary", f"Menjalankan {Path(path).name} lewat {label}")
+        self.refresh_adapters()
+
+    def _label_for_adapter(self, adapter: AdapterInfo) -> str:
+        for card in (self.card_a, self.card_b):
+            if card.adapter and card.adapter.key == adapter.key:
+                text = card.label_var.get().strip()
+                if text:
+                    return text
+        return adapter.alias
+
     def show_launcher(self) -> None:
         c = self.colors
         recent = [str(p) for p in (self.settings.data.get("launcher_recent") or []) if p][:6]
-        state: dict = {"path": recent[0] if recent else ""}
+        rules = [r for r in (self.settings.data.get("launch_rules") or []) if isinstance(r, dict)]
+        state: dict = {"path": recent[0] if recent else "", "rules_host": None}
 
         def build(host: ctk.CTkFrame) -> None:
+            scroll = ctk.CTkScrollableFrame(host, fg_color="transparent")
+            scroll.pack(fill="both", expand=True)
+
             ctk.CTkLabel(
-                host,
-                text="Per-app: set tautan utama dulu, lalu jalankan .exe lewat jalur itu.\n"
-                "(Belum bind socket per-process — memakai prioritas metric Windows.)",
+                scroll,
+                text="Per-app: simpan aturan (app → tautan), lalu jalankan 1 klik.\n"
+                "(Prioritas metric Windows — belum bind socket per-process.)",
                 text_color=c["muted"],
                 wraplength=500,
                 justify="left",
             ).pack(anchor="w", padx=8, pady=8)
 
+            ctk.CTkLabel(scroll, text="Aturan tersimpan", font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
+                anchor="w", padx=8, pady=(4, 2)
+            )
+            rules_box = ctk.CTkFrame(scroll, fg_color=c["panel2"], corner_radius=8)
+            rules_box.pack(fill="x", padx=8, pady=4)
+            state["rules_host"] = rules_box
+
+            def refresh_rules() -> None:
+                for child in rules_box.winfo_children():
+                    child.destroy()
+                current = [r for r in (self.settings.data.get("launch_rules") or []) if isinstance(r, dict)]
+                if not current:
+                    ctk.CTkLabel(rules_box, text="(belum ada — simpan dari form di bawah)", text_color=c["muted"]).pack(
+                        anchor="w", padx=8, pady=8
+                    )
+                    return
+                for rule in current:
+                    row = ctk.CTkFrame(rules_box, fg_color="transparent")
+                    row.pack(fill="x", padx=6, pady=4)
+                    title = str(rule.get("name") or Path(str(rule.get("path") or "")).name or "App")
+                    prefer = str(rule.get("prefer") or rule.get("adapter_key") or "?")
+                    ctk.CTkLabel(row, text=f"{title}  →  {prefer}", anchor="w", text_color=c["text"]).pack(
+                        side="left", fill="x", expand=True
+                    )
+
+                    def run_rule(r=rule) -> None:
+                        path = str(r.get("path") or "")
+                        adapter = self._resolve_rule_adapter(r)
+                        if not path or not Path(path).is_file():
+                            messagebox.showerror("Launcher", "File .exe tidak ditemukan.")
+                            return
+                        if not adapter:
+                            messagebox.showwarning("Launcher", "Adapter untuk aturan ini tidak tersedia.")
+                            return
+                        try:
+                            self._launch_via_adapter(path, adapter)
+                            self.close_overlay()
+                        except Exception as exc:
+                            messagebox.showerror("Launcher", str(exc))
+
+                    def del_rule(r=rule) -> None:
+                        kept = [x for x in (self.settings.data.get("launch_rules") or []) if x is not r and x.get("id") != r.get("id")]
+                        self.settings.update(launch_rules=kept)
+                        refresh_rules()
+
+                    ctk.CTkButton(row, text="Jalankan", width=80, fg_color=c["teal"], command=run_rule).pack(side="right", padx=2)
+                    ctk.CTkButton(row, text="Hapus", width=70, fg_color=c["border"], command=del_rule).pack(side="right", padx=2)
+
+            refresh_rules()
+
+            ctk.CTkLabel(scroll, text="Tambah / jalankan sekali", font=ctk.CTkFont(weight="bold"), text_color=c["text"]).pack(
+                anchor="w", padx=8, pady=(12, 2)
+            )
             path_lbl = ctk.CTkLabel(
-                host,
+                scroll,
                 text=state["path"] or "(belum pilih .exe)",
                 text_color=c["text"],
                 wraplength=500,
@@ -687,56 +833,67 @@ class DarkbinaryApp(ctk.CTk):
                 if p:
                     set_path(p)
 
-            ctk.CTkButton(host, text="Pilih .exe", command=browse).pack(anchor="w", padx=8, pady=(8, 4))
-
+            ctk.CTkButton(scroll, text="Pilih .exe", command=browse).pack(anchor="w", padx=8, pady=(8, 4))
             if recent:
-                ctk.CTkLabel(host, text="Terakhir:", text_color=c["muted"]).pack(anchor="w", padx=8, pady=(8, 2))
+                ctk.CTkLabel(scroll, text="Terakhir:", text_color=c["muted"]).pack(anchor="w", padx=8, pady=(6, 2))
                 for item in recent:
                     ctk.CTkButton(
-                        host,
-                        text=Path(item).name,
-                        fg_color=c["panel2"],
-                        anchor="w",
-                        command=lambda p=item: set_path(p),
+                        scroll, text=Path(item).name, fg_color=c["panel2"], anchor="w", command=lambda p=item: set_path(p)
                     ).pack(fill="x", padx=8, pady=2)
 
-            labels: list[str] = []
-            for i, a in enumerate(self.adapters):
-                card = (self.card_a, self.card_b)[i] if i < 2 else None
-                name = (card.label_var.get() if card else "") or a.alias
-                labels.append(f"{name} · {a.ipv4}")
-            if not labels:
-                labels = ["(tidak ada adapter)"]
-            ctk.CTkLabel(host, text="Jalur tautan:", text_color=c["muted"]).pack(anchor="w", padx=8, pady=(10, 2))
-            menu = ctk.CTkOptionMenu(host, values=labels)
+            choices = self._adapter_choice_labels()
+            labels = [x[0] for x in choices] or ["(tidak ada adapter)"]
+            ctk.CTkLabel(scroll, text="Jalur tautan:", text_color=c["muted"]).pack(anchor="w", padx=8, pady=(10, 2))
+            menu = ctk.CTkOptionMenu(scroll, values=labels)
             menu.set(labels[0])
             menu.pack(fill="x", padx=8, pady=4)
 
-            def launch() -> None:
-                if not state["path"] or not self.adapters:
-                    return
+            name_entry = ctk.CTkEntry(scroll, placeholder_text="Nama aturan (opsional)")
+            name_entry.pack(fill="x", padx=8, pady=6)
+
+            def selected_adapter() -> AdapterInfo | None:
+                if not choices:
+                    return None
                 idx = labels.index(menu.get()) if menu.get() in labels else 0
-                adapter = self.adapters[min(idx, len(self.adapters) - 1)]
-                if not self.admin:
-                    messagebox.showwarning(t("need_admin_title", self.lang), t("need_admin_body", self.lang))
+                return choices[min(idx, len(choices) - 1)][1]
+
+            def launch() -> None:
+                path = state["path"]
+                adapter = selected_adapter()
+                if not path or not adapter:
                     return
-                others = [a.interface_index for a in self.adapters if a.interface_index != adapter.interface_index]
                 try:
-                    apply_primary(adapter.interface_index, others)
-                    subprocess.Popen([state["path"]], shell=False)
-                    path = state["path"]
-                    hist = [path] + [p for p in recent if p != path]
-                    self.settings.update(launcher_recent=hist[:8])
-                    self._log(f"Launcher: {Path(path).name} via {adapter.alias}")
-                    self._notify("Darkbinary", f"Menjalankan lewat {adapter.alias}")
+                    self._launch_via_adapter(path, adapter)
                     self.close_overlay()
-                    self.refresh_adapters()
                 except Exception as exc:
                     messagebox.showerror("Launcher", str(exc))
 
-            ctk.CTkButton(host, text="Jalankan", fg_color=c["teal"], command=launch).pack(anchor="w", padx=8, pady=14)
+            def save_rule() -> None:
+                path = state["path"]
+                adapter = selected_adapter()
+                if not path or not adapter:
+                    messagebox.showwarning("Launcher", "Pilih .exe dan tautan dulu.")
+                    return
+                rule = {
+                    "id": str(uuid.uuid4())[:8],
+                    "name": (name_entry.get().strip() or Path(path).stem),
+                    "path": path,
+                    "adapter_key": adapter.key,
+                    "prefer": adapter.media,
+                }
+                current = [r for r in (self.settings.data.get("launch_rules") or []) if isinstance(r, dict)]
+                current = [r for r in current if r.get("path") != path]
+                current.insert(0, rule)
+                self.settings.update(launch_rules=current[:20])
+                refresh_rules()
+                self._log(f"Aturan per-app disimpan: {rule['name']} → {adapter.media}")
 
-        self._open_overlay("Launcher per-app", build, width=560, height=520)
+            row = ctk.CTkFrame(scroll, fg_color="transparent")
+            row.pack(fill="x", padx=8, pady=12)
+            ctk.CTkButton(row, text="Simpan aturan", fg_color=c["panel2"], command=save_rule).pack(side="left", padx=(0, 6))
+            ctk.CTkButton(row, text="Jalankan", fg_color=c["teal"], command=launch).pack(side="left")
+
+        self._open_overlay("Launcher per-app", build, width=580, height=620)
 
     def _on_mode_change(self, value: str) -> None:
         if value == t("mode_perapp", self.lang):
@@ -825,7 +982,18 @@ class DarkbinaryApp(ctk.CTk):
         self._busy = False
         if err:
             self._set_status(err)
+            self._notify("Darkbinary", f"Gagal memuat tautan: {err}")
             return
+        new_keys = {a.key for a in adapters}
+        if self._known_adapter_keys:
+            lost = self._known_adapter_keys - new_keys
+            gained = new_keys - self._known_adapter_keys
+            if lost:
+                self._notify("Tautan hilang", "Salah satu koneksi tidak terdeteksi. Cek kabel/Wi‑Fi.")
+                self._log(f"Adapter hilang: {', '.join(sorted(lost))}")
+            if gained:
+                self._log(f"Adapter baru: {', '.join(sorted(gained))}")
+        self._known_adapter_keys = new_keys
         self.adapters = adapters
         if self.snapshot is None and adapters:
             try:
@@ -843,7 +1011,9 @@ class DarkbinaryApp(ctk.CTk):
         count = len(adapters)
         self._set_status(t("links_none", self.lang) if count == 0 else t("links_detected", self.lang, count=count))
         self._log(f"Refresh: {count}")
-        threading.Thread(target=self._probe_isps, daemon=True).start()
+        self._refresh_tray_menu()
+        if adapters:
+            threading.Thread(target=self._probe_isps, daemon=True).start()
 
     def _probe_isps(self) -> None:
         from app.net.isp_detect import clear_isp_cache
@@ -900,6 +1070,15 @@ class DarkbinaryApp(ctk.CTk):
         if not self.admin:
             messagebox.showwarning(t("need_admin_title", self.lang), t("need_admin_body", self.lang))
             return
+        live = next((a for a in self.adapters if a.key == adapter.key), None)
+        if live is None:
+            messagebox.showwarning(
+                "Tautan hilang",
+                "Adapter itu sudah tidak tersedia. Refresh tautan dulu.",
+            )
+            self.refresh_adapters()
+            return
+        adapter = live
         if self._busy:
             return
         label = self.settings.get_label(adapter.key, "") or adapter.alias
@@ -1046,11 +1225,17 @@ class DarkbinaryApp(ctk.CTk):
                 data = fetch_latest(str(self.settings.data.get("github_repo") or DEFAULT_REPO))
                 tag, *_ = pick_assets(data)
                 if tag and version_tuple(tag) > version_tuple(self.version):
-                    self.after(0, lambda: self._set_status(f"Update v{tag} tersedia"))
+                    self.after(0, lambda: self._on_update_available(tag))
             except Exception:
                 return
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_available(self, tag: str) -> None:
+        self._update_available = tag
+        self._set_status(f"Update v{tag} tersedia")
+        self._notify("Update tersedia", f"Darkbinary v{tag} — cek dari tray atau menu Bantuan")
+        self._refresh_tray_menu()
 
     def _start_health_loop(self) -> None:
         def loop() -> None:
@@ -1058,43 +1243,207 @@ class DarkbinaryApp(ctk.CTk):
                 if self._health_running:
                     self._health_stop.wait(1.0)
                     continue
-                adapters = list(self.adapters)[:2]
+                adapters = [a for a in list(self.adapters)[:2] if a.ipv4]
                 if not adapters:
                     self._health_stop.wait(self.settings.health_interval())
                     continue
                 self._health_running = True
                 try:
                     results = check_many([(a.interface_index, a.ipv4) for a in adapters], self.settings.ping_targets())
-                    self.after(0, lambda r=results: self._apply_health(r))
+                    # Abaikan hasil jika daftar adapter sudah berubah total
+                    self.after(0, lambda r=results, keys={a.key for a in adapters}: self._apply_health_safe(r, keys))
                 finally:
                     self._health_running = False
                 self._health_stop.wait(self.settings.health_interval())
 
         threading.Thread(target=loop, daemon=True).start()
 
+    def _apply_health_safe(self, results: dict[int, HealthResult], expected_keys: set[str]) -> None:
+        live = {a.key for a in self.adapters}
+        if expected_keys and not (expected_keys & live):
+            # Semua adapter sample sudah hilang — skip batch ini
+            return
+        self._apply_health(results)
+
     def _apply_health(self, results: dict[int, HealthResult]) -> None:
         scores: dict[int, float] = {}
+        now = time.time()
         for card in (self.card_a, self.card_b):
-            if card.adapter and card.adapter.interface_index in results:
-                card.set_health(results[card.adapter.interface_index])
+            if card.adapter and card.adapter.interface_index in results and card.adapter.key in {
+                a.key for a in self.adapters
+            }:
+                result = results[card.adapter.interface_index]
+                card.set_health(result)
                 scores[card.adapter.interface_index] = card.score
+                try:
+                    append_sample(
+                        HistorySample(
+                            ts=now,
+                            key=card.adapter.key,
+                            label=card.label_var.get() or card.adapter.alias,
+                            latency_ms=result.latency_ms,
+                            jitter_ms=result.jitter_ms,
+                            loss_pct=result.loss_pct,
+                            score=card.score,
+                            mbps=card.last_mbps,
+                        )
+                    )
+                except Exception:
+                    pass
+        if now - self._history_prune_at > 1800:
+            self._history_prune_at = now
+            threading.Thread(target=prune_old, daemon=True).start()
+
+        # Speed check berkala (ringan) — jangan tiap ping
+        if (
+            self.settings.data.get("speed_check_enabled", True)
+            and not self._speed_running
+            and now - self._last_speed_at >= float(self.settings.data.get("speed_check_every_sec") or 300)
+        ):
+            self._last_speed_at = now
+            threading.Thread(target=self._speed_check_worker, daemon=True).start()
+
         if self._auto_mode and self.admin and scores:
             current = None
+            current_adapter = None
             if self.adapters:
-                # lowest metric = current primary guess
-                current = min(self.adapters, key=lambda a: a.metric if a.metric is not None else 9999).interface_index
+                current_adapter = min(
+                    self.adapters, key=lambda a: a.metric if a.metric is not None else 9999
+                )
+                current = current_adapter.interface_index
             suggestion = self._failover.suggest(scores, current)
             if suggestion is not None:
                 target = next((a for a in self.adapters if a.interface_index == suggestion), None)
-                if target:
+                # Pastikan target masih hidup di daftar terkini
+                if target is None or target.key not in {a.key for a in self.adapters}:
+                    self._log("Failover dibatalkan — target adapter hilang")
+                elif target:
                     others = [a.interface_index for a in self.adapters if a.interface_index != target.interface_index]
                     try:
+                        from_label = self._label_for_adapter(current_adapter) if current_adapter else "?"
+                        to_label = self._label_for_adapter(target)
+                        from_score = scores.get(current, 0.0) if current is not None else 0.0
+                        to_score = scores.get(target.interface_index, 0.0)
                         apply_primary(target.interface_index, others)
                         self._failover.note_switch(target.interface_index)
-                        self._notify("Failover", f"Beralih ke {target.alias}")
+                        msg = f"{from_label} (skor {from_score:.0f}) → {to_label} (skor {to_score:.0f})"
+                        self._notify("Failover otomatis", msg)
+                        self._log(f"Failover: {msg}")
                         self.refresh_adapters()
+                        self._refresh_tray_menu()
                     except Exception as exc:
                         self._log(f"Failover gagal: {exc}")
+
+    def _speed_check_worker(self) -> None:
+        self._speed_running = True
+        try:
+            updates: list[tuple[str, float | None, str]] = []
+            for card in (self.card_a, self.card_b):
+                if not card.adapter or not card.adapter.ipv4:
+                    continue
+                result = quick_download_mbps(card.adapter.ipv4)
+                updates.append((card.adapter.key, result.mbps, result.detail))
+            self.after(0, lambda u=updates: self._apply_speed_results(u))
+        finally:
+            self._speed_running = False
+
+    def _apply_speed_results(self, updates: list[tuple[str, float | None, str]]) -> None:
+        for key, mbps, detail in updates:
+            for card in (self.card_a, self.card_b):
+                if card.adapter and card.adapter.key == key:
+                    card.last_mbps = mbps
+                    if card._last_health is not None:
+                        card.set_health(card._last_health)
+                    if mbps is not None:
+                        self._log(f"Speed {card.label_var.get() or key}: ~{mbps:.1f} Mbps ({detail})")
+                    else:
+                        self._log(f"Speed {card.label_var.get() or key}: gagal ({detail})")
+
+    def run_speed_check_now(self) -> None:
+        if self._speed_running:
+            self._set_status("Speed check masih berjalan…")
+            return
+        self._set_status("Speed check ringan…")
+        self._last_speed_at = time.time()
+        threading.Thread(target=self._speed_check_worker, daemon=True).start()
+
+    def show_health_history(self) -> None:
+        c = self.colors
+        hours = float(self.settings.data.get("history_hours") or 24)
+
+        def build(host: ctk.CTkFrame) -> None:
+            box = ctk.CTkTextbox(host, height=420, fg_color=c["panel2"], text_color=c["text"])
+            box.pack(fill="both", expand=True, padx=4, pady=4)
+            lines = [f"Riwayat health (≈{hours:.0f} jam terakhir)\n"]
+            keys = []
+            for card in (self.card_a, self.card_b):
+                if card.adapter:
+                    keys.append((card.adapter.key, card.label_var.get() or card.adapter.alias))
+            if not keys:
+                # fallback: baca semua key dari file
+                samples = load_samples(hours=hours)
+                keys = sorted({(s.key, s.label) for s in samples})
+            if not keys:
+                lines.append("Belum ada data. Biarkan monitor jalan dulu.")
+            for key, label in keys:
+                samples = load_samples(hours=hours, key=key)
+                stats = summarize(samples)
+                lines.append(f"—— {label} ——")
+                if not stats.get("count"):
+                    lines.append("  (kosong)\n")
+                    continue
+                lines.append(f"  sampel: {stats['count']}")
+                lines.append(f"  latency rata2: {stats.get('avg_latency')} ms (max {stats.get('max_latency')})")
+                lines.append(f"  skor rata2: {stats.get('avg_score')} (min {stats.get('min_score')})")
+                lines.append(f"  loss rata2: {stats.get('avg_loss')}%")
+                lines.append(f"  down: {stats.get('down_pct')}%")
+                if stats.get("avg_mbps") is not None:
+                    lines.append(f"  speed rata2: {stats.get('avg_mbps')} Mbps")
+                # cuplikan 8 sampel terakhir
+                tail = samples[-8:]
+                lines.append("  terakhir:")
+                for s in tail:
+                    ts = datetime.fromtimestamp(s.ts).strftime("%H:%M:%S")
+                    lat = f"{s.latency_ms:.0f}ms" if s.latency_ms is not None else "—"
+                    spd = f" {s.mbps:.1f}Mbps" if s.mbps is not None else ""
+                    lines.append(f"    {ts}  lat {lat}  skor {s.score:.0f}  loss {s.loss_pct:.0f}%{spd}")
+                lines.append("")
+            box.insert("end", "\n".join(lines))
+            box.configure(state="disabled")
+
+        self._open_overlay("Riwayat health", build, width=640, height=560)
+
+    def _ensure_start_menu(self) -> None:
+        if not self.settings.data.get("start_menu_shortcut", True):
+            return
+        try:
+            path = ensure_start_menu_shortcut()
+            self._log(f"Start Menu: {path}")
+        except Exception as exc:
+            self._log(f"Start Menu warn: {exc}")
+
+    def _on_admin_chip(self) -> None:
+        if self.admin:
+            messagebox.showinfo(t("admin_on", self.lang), "Sudah berjalan sebagai administrator.")
+            return
+        if not messagebox.askyesno(
+            t("need_admin_title", self.lang),
+            "Buka ulang Darkbinary sebagai Administrator?\n\n"
+            "UAC akan memakai icon Darkbinary.exe (bukan Python) bila exe tersedia.",
+        ):
+            return
+        ok, detail = relaunch_as_admin()
+        if ok:
+            self._log(detail)
+            # Tutup instance non-admin; instance elevated akan muncul
+            self._force_quit()
+            return
+        # UAC cancel / gagal — tetap di mode biasa
+        self._log(detail)
+        if "dibatalkan" in detail.lower():
+            self._set_status(detail)
+        else:
+            messagebox.showwarning(t("need_admin_title", self.lang), detail)
 
     def _setup_tray(self) -> None:
         if not self.settings.data.get("minimize_to_tray", True):
@@ -1107,6 +1456,11 @@ class DarkbinaryApp(ctk.CTk):
             return
         icon_path = _assets_dir() / "app_icon.png"
         image = PILImage.open(icon_path) if icon_path.exists() else PILImage.new("RGB", (64, 64), "#0EA5E9")
+        self._tray_icon = pystray.Icon("Darkbinary", image, "Darkbinary", self._build_tray_menu())
+        threading.Thread(target=self._tray_icon.run, daemon=True).start()
+
+    def _build_tray_menu(self):
+        import pystray
 
         def show(_icon=None, _item=None) -> None:
             self.after(0, self._show_from_tray)
@@ -1114,12 +1468,51 @@ class DarkbinaryApp(ctk.CTk):
         def quit_app(_icon=None, _item=None) -> None:
             self.after(0, self._force_quit)
 
-        menu = pystray.Menu(
-            pystray.MenuItem("Tampilkan Darkbinary", show, default=True),
-            pystray.MenuItem("Keluar", quit_app),
+        def revert(_icon=None, _item=None) -> None:
+            self.after(0, self.revert)
+
+        def make_primary(adapter_key: str, snapshot: AdapterInfo):
+            def _run(_icon=None, _item=None, key=adapter_key, snap=snapshot) -> None:
+                def _safe() -> None:
+                    live = next((a for a in self.adapters if a.key == key), None)
+                    if live is None:
+                        self._notify("Tautan hilang", "Adapter sudah tidak ada — refresh dulu.")
+                        self.refresh_adapters()
+                        return
+                    self.set_primary(live or snap)
+
+                self.after(0, _safe)
+
+            return _run
+
+        def check_upd(_icon=None, _item=None) -> None:
+            self.after(0, self.check_updates)
+
+        items: list = [pystray.MenuItem("Tampilkan Darkbinary", show, default=True)]
+        if self.adapters:
+            items.append(pystray.Menu.SEPARATOR)
+            for adapter in self.adapters[:2]:
+                label = self._label_for_adapter(adapter)
+                items.append(pystray.MenuItem(f"Pakai: {label}", make_primary(adapter.key, adapter)))
+            items.append(pystray.MenuItem("Pulihkan default", revert))
+        items.append(pystray.Menu.SEPARATOR)
+        upd_label = (
+            f"Cek update… (v{self._update_available} tersedia)"
+            if self._update_available
+            else "Cek update…"
         )
-        self._tray_icon = pystray.Icon("Darkbinary", image, "Darkbinary", menu)
-        threading.Thread(target=self._tray_icon.run, daemon=True).start()
+        items.append(pystray.MenuItem(upd_label, check_upd))
+        items.append(pystray.MenuItem("Keluar", quit_app))
+        return pystray.Menu(*items)
+
+    def _refresh_tray_menu(self) -> None:
+        if self._tray_icon is None:
+            return
+        try:
+            self._tray_icon.menu = self._build_tray_menu()
+            self._tray_icon.update_menu()
+        except Exception:
+            pass
 
     def _show_from_tray(self) -> None:
         self.deiconify()

@@ -31,11 +31,17 @@ def default_settings() -> dict[str, Any]:
         "github_repo": DEFAULT_REPO,
         "window_geometry": "1100x780",
         "auto_mode": False,
+        "ui_mode": "manual",
         "minimize_to_tray": True,
         "startup": False,
+        "start_menu_shortcut": True,
         "custom_logos": {},
         "launch_rules": [],
+        "launcher_recent": [],
         "active_profile": "",
+        "speed_check_enabled": True,
+        "speed_check_every_sec": 300,
+        "history_hours": 24,
     }
 
 

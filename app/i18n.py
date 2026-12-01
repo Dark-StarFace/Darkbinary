@@ -78,8 +78,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "need_admin_title": "Mode administrator diperlukan",
         "need_admin_body": (
             "Mengubah rute default membutuhkan Mode administrator.\n\n"
-            "Jalankan ulang lewat “Buka Darkbinary (Admin).bat” "
-            "atau klik kanan Darkbinary.exe → Run as administrator."
+            "Klik chip “buka sebagai Admin” di pojok kanan, "
+            "pakai Start Menu “Darkbinary (Admin)”, "
+            "atau “Buka Darkbinary (Admin).bat” "
+            "(elevate Darkbinary.exe agar icon UAC benar)."
         ),
         "confirm_primary_title": "Konfirmasi jalur utama",
         "confirm_primary_body": (
@@ -194,8 +196,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "need_admin_title": "Administrator mode required",
         "need_admin_body": (
             "Changing the default route requires Administrator mode.\n\n"
-            "Relaunch via “Buka Darkbinary (Admin).bat” "
-            "or right-click Darkbinary.exe → Run as administrator."
+            "Click the “open as Admin” chip, use Start Menu “Darkbinary (Admin)”, "
+            "or “Buka Darkbinary (Admin).bat” "
+            "(elevates Darkbinary.exe so the UAC icon is correct)."
         ),
         "confirm_primary_title": "Confirm primary link",
         "confirm_primary_body": (

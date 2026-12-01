@@ -9,7 +9,9 @@ venv/
 .vscode/
 *.log
 dist/
+dist_build/
 build/
+build_tmp/
 release/
 .DS_Store
 Thumbs.db
