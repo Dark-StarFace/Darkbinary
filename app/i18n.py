@@ -8,10 +8,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "ready": "Siap.",
         "mode": "Mode:",
         "mode_manual": "Manual",
-        "mode_auto": "Otomatis (fase berikutnya)",
-        "mode_perapp": "Per-app (fase berikutnya)",
+        "mode_auto": "Otomatis",
+        "mode_perapp": "Per-app",
         "mode_soon_title": "Belum tersedia",
-        "mode_soon_body": "Mode Otomatis dan Per-app dijadwalkan di fase berikutnya.\nSaat ini tersedia: Manual + monitor.",
+        "mode_soon_body": "Mode ini belum tersedia di versi ini.",
         "refresh": "Refresh",
         "revert": "Pulihkan default",
         "settings": "Pengaturan",
@@ -70,9 +70,8 @@ STRINGS: dict[str, dict[str, str]] = {
             "dan memilih jalur utama secara manual.\n\n"
             "Bagian dari rangkaian perangkat lunak Dark-StarFace "
             "(bersama Darklyra dan DarkAstra).\n\n"
-            "Fitur saat ini: monitor kesehatan tautan, label penyedia, "
-            "prioritas antarmuka (metric), dan pemulihan pengaturan.\n"
-            "Fitur mendatang: failover otomatis dan aturan per-aplikasi.\n\n"
+            "Fitur: monitor tautan, deteksi ISP (ASN), failover otomatis, "
+            "launcher per-app, prioritas metric, tray, dan pemulihan default.\n\n"
             "Repositori: https://github.com/{repo}\n"
             "Lisensi: MIT"
         ),
@@ -102,11 +101,12 @@ STRINGS: dict[str, dict[str, str]] = {
             "   • Ubah jalur utama / pulihkan default: Mode administrator\n\n"
             "3. Di setiap kartu tautan:\n"
             "   • Default: Router LAN 1 / Router Wi-Fi 1 (bisa diganti)\n"
-            "   • Pilih penyedia dari menu (logo resmi IndiHome, MyRepublic, dll.)\n"
+            "   • Provider/logo mengikuti ISP jaringanmu (ASN), bukan setup orang lain\n"
             "   • Pantau latency, jitter, dan packet loss\n\n"
-            "4. Mode Manual:\n"
-            "   • “Pakai ini sebagai utama” sebelum bermain atau mengunduh\n"
-            "   • “Pulihkan default” mengembalikan metric awal\n\n"
+            "4. Mode:\n"
+            "   • Manual — pilih jalur utama sendiri\n"
+            "   • Otomatis — failover jika tautan utama jelek\n"
+            "   • Per-app — set jalur lalu jalankan .exe lewat tautan itu\n\n"
             "5. Pembaruan:\n"
             "   Bantuan → Periksa pembaruan (unduh dari GitHub Releases)\n\n"
             "Catatan: Darkbinary memprioritaskan jalur, bukan menggabungkan "
@@ -124,10 +124,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "ready": "Ready.",
         "mode": "Mode:",
         "mode_manual": "Manual",
-        "mode_auto": "Automatic (next phase)",
-        "mode_perapp": "Per-app (next phase)",
+        "mode_auto": "Automatic",
+        "mode_perapp": "Per-app",
         "mode_soon_title": "Not available yet",
-        "mode_soon_body": "Automatic and Per-app modes are planned for a later phase.\nAvailable now: Manual + monitoring.",
+        "mode_soon_body": "This mode is not available in this build.",
         "refresh": "Refresh",
         "revert": "Restore defaults",
         "settings": "Settings",
@@ -186,9 +186,8 @@ STRINGS: dict[str, dict[str, str]] = {
             "and manually choose the primary path.\n\n"
             "Part of the Dark-StarFace software family "
             "(alongside Darklyra and DarkAstra).\n\n"
-            "Current features: link health monitoring, provider labels, "
-            "interface metric priority, and restore defaults.\n"
-            "Coming later: automatic failover and per-app rules.\n\n"
+            "Features: link monitoring, ISP detection (ASN), automatic failover, "
+            "per-app launcher, metric priority, tray, and restore defaults.\n\n"
             "Repository: https://github.com/{repo}\n"
             "License: MIT"
         ),
@@ -218,11 +217,12 @@ STRINGS: dict[str, dict[str, str]] = {
             "   • Change primary path / restore defaults: Administrator mode\n\n"
             "3. On each link card:\n"
             "   • Defaults: LAN Router 1 / Wi-Fi Router 1 (editable)\n"
-            "   • Pick a provider from the menu (official IndiHome, MyRepublic logos, etc.)\n"
+            "   • Provider/logo follows your network ISP (ASN), not someone else’s setup\n"
             "   • Watch latency, jitter, and packet loss\n\n"
-            "4. Manual mode:\n"
-            "   • “Use as primary” before gaming or downloading\n"
-            "   • “Restore defaults” returns the original metrics\n\n"
+            "4. Modes:\n"
+            "   • Manual — choose the primary path yourself\n"
+            "   • Automatic — failover when the primary link degrades\n"
+            "   • Per-app — set a path, then launch an .exe on that link\n\n"
             "5. Updates:\n"
             "   Help → Check for updates (download from GitHub Releases)\n\n"
             "Note: Darkbinary prioritizes a path; it does not bond bandwidth "

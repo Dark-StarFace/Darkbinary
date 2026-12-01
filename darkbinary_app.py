@@ -11,7 +11,22 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def _set_windows_app_id() -> None:
+    """Agar taskbar pakai icon Darkbinary, bukan Python."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "DarkStarFace.Darkbinary"
+        )
+    except Exception:
+        pass
+
+
 def main() -> None:
+    _set_windows_app_id()
     from app.ui.main_window import DarkbinaryApp
     import customtkinter as ctk
 

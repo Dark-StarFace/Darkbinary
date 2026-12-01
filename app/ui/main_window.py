@@ -85,12 +85,16 @@ class AdapterCard(ctk.CTkFrame):
         self.public_ip = ""
         self.provider_name = ""
         self.provider_id = "unknown"
+        self.provider_asn = ""
+        self.provider_org = ""
         self.score = 0.0
         self._latency_hist: deque[float] = deque(maxlen=40)
 
         self.label_var = ctk.StringVar(value="—")
         self.meta_var = ctk.StringVar(value=t("adapter_empty_hint", lang))
         self.provider_var = ctk.StringVar(value="")
+        self.asn_var = ctk.StringVar(value="")
+        self.org_var = ctk.StringVar(value="")
         self.health_var = ctk.StringVar(value=t("health_idle", lang))
         self.score_var = ctk.StringVar(value="Score: —")
         self.metric_var = ctk.StringVar(value=t("metric", lang, value="—"))
@@ -118,6 +122,16 @@ class AdapterCard(ctk.CTkFrame):
             mid, textvariable=self.provider_var, anchor="w", text_color=colors["teal"]
         )
         self.provider_lbl.pack(fill="x")
+        self.asn_lbl = ctk.CTkLabel(
+            mid, textvariable=self.asn_var, anchor="w", text_color=colors["muted"],
+            font=ctk.CTkFont(size=12),
+        )
+        self.asn_lbl.pack(fill="x")
+        self.org_lbl = ctk.CTkLabel(
+            mid, textvariable=self.org_var, anchor="w", text_color=colors["muted"],
+            font=ctk.CTkFont(size=12),
+        )
+        self.org_lbl.pack(fill="x")
 
         side = ctk.CTkFrame(top, fg_color="transparent")
         side.pack(side="right")
@@ -144,8 +158,17 @@ class AdapterCard(ctk.CTkFrame):
         self.metric_lbl = ctk.CTkLabel(self, textvariable=self.metric_var, justify="left", anchor="w", text_color=colors["muted"])
         self.metric_lbl.pack(fill="x", padx=14, pady=(0, 4))
 
-        self.spark = Sparkline(self, width=280, height=36, color=colors["teal"], bg=colors["panel2"])
+        self.spark = Sparkline(
+            self,
+            width=320,
+            height=78,
+            color=colors["teal"],
+            bg=colors["panel2"],
+            title="Latency",
+            unit="ms",
+        )
         self.spark.pack(fill="x", padx=14, pady=(0, 8))
+
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.pack(fill="x", padx=14, pady=(0, 14))
@@ -199,9 +222,13 @@ class AdapterCard(ctk.CTkFrame):
         self.public_ip = ""
         self.provider_name = ""
         self.provider_id = "unknown"
+        self.provider_asn = ""
+        self.provider_org = ""
         self.score = 0.0
         self.label_var.set(t("adapter_empty", self.lang))
         self.provider_var.set("")
+        self.asn_var.set("")
+        self.org_var.set("")
         self.meta_var.set(t("adapter_empty_hint", self.lang))
         self.health_var.set(t("health_idle", self.lang))
         self.score_var.set("Score: —")
@@ -220,16 +247,21 @@ class AdapterCard(ctk.CTkFrame):
         public_ip: str,
         custom_logo: Path | None,
         *,
-        detail: str = "",
+        as_text: str = "",
+        org: str = "",
     ) -> None:
         self.provider_id = provider_id
         self.provider_name = provider_name
+        self.provider_asn = as_text
+        self.provider_org = org
         self.public_ip = public_ip
-        if provider_name:
-            extra = f" · {detail}" if detail and detail not in provider_name else ""
-            self.provider_var.set(f"Provider: {provider_name}{extra}")
-        else:
-            self.provider_var.set("Provider: mendeteksi…")
+        self.provider_var.set(f"Provider: {provider_name}" if provider_name else "Provider: mendeteksi…")
+        self.asn_var.set(f"ASN: {as_text}" if as_text else "ASN: —")
+        # Jangan ulang nama pendek di baris Org
+        org_show = org.strip()
+        if org_show and provider_name and org_show.lower() == provider_name.lower():
+            org_show = ""
+        self.org_var.set(f"Org: {org_show}" if org_show else "Org: —")
         self.ip_var.set(f"Public IP: {public_ip or '—'}")
         self.set_badge_from_path(custom_logo, provider_id)
 
@@ -251,9 +283,9 @@ class AdapterCard(ctk.CTkFrame):
         color = {"Baik": c["ok"], "Lemah": c["warn"], "Mati": c["bad"]}.get(result.status, c["muted"])
         self.health_label.configure(text_color=color)
         if result.latency_ms is not None:
-            self.spark.set_color(c["teal"])
             self.spark.set_bg(c["panel2"])
             self.spark.push(result.latency_ms)
+
 
 
 class DarkbinaryApp(ctk.CTk):
@@ -273,6 +305,7 @@ class DarkbinaryApp(ctk.CTk):
         self.minsize(960, 680)
         self.configure(fg_color=self.colors["bg"])
         self._set_window_icon()
+        self.after(250, self._set_window_icon)
 
         self.admin = is_admin()
         self.adapters: list[AdapterInfo] = []
@@ -297,10 +330,29 @@ class DarkbinaryApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close_request)
 
     def _set_window_icon(self) -> None:
-        ico = _assets_dir() / "app_icon.ico"
+        assets = _assets_dir()
+        ico = assets / "app_icon.ico"
+        png = assets / "app_icon.png"
         try:
             if ico.exists():
                 self.iconbitmap(default=str(ico))
+                self.wm_iconbitmap(str(ico))
+        except Exception:
+            pass
+        # iconphoto = yang Windows sering pakai di taskbar saat dijalankan via python.exe
+        try:
+            from PIL import ImageTk
+
+            src = png if png.exists() else ico
+            if not src.exists():
+                return
+            img = Image.open(src).convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
+            self._tk_icon = ImageTk.PhotoImage(img)
+            self.iconphoto(True, self._tk_icon)
+            try:
+                self.wm_iconphoto(True, self._tk_icon)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -387,10 +439,16 @@ class DarkbinaryApp(ctk.CTk):
         )
         self.mode = ctk.CTkSegmentedButton(
             mode,
-            values=[t("mode_manual", lang), "Otomatis", t("mode_perapp", lang)],
+            values=[t("mode_manual", lang), t("mode_auto", lang), t("mode_perapp", lang)],
             command=self._on_mode_change,
         )
-        self.mode.set("Otomatis" if self._auto_mode else t("mode_manual", lang))
+        ui_mode = str(self.settings.data.get("ui_mode") or ("auto" if self._auto_mode else "manual"))
+        if ui_mode == "perapp":
+            self.mode.set(t("mode_perapp", lang))
+        elif ui_mode == "auto" or self._auto_mode:
+            self.mode.set(t("mode_auto", lang))
+        else:
+            self.mode.set(t("mode_manual", lang))
         self.mode.pack(side="left", padx=(0, 12), pady=10)
 
         body = ctk.CTkFrame(self, fg_color="transparent")
@@ -598,31 +656,67 @@ class DarkbinaryApp(ctk.CTk):
 
     def show_launcher(self) -> None:
         c = self.colors
-        state: dict = {"path": ""}
+        recent = [str(p) for p in (self.settings.data.get("launcher_recent") or []) if p][:6]
+        state: dict = {"path": recent[0] if recent else ""}
 
         def build(host: ctk.CTkFrame) -> None:
-            ctk.CTkLabel(host, text="Jalankan aplikasi lewat jalur yang dipilih (set metric lalu launch).", text_color=c["muted"], wraplength=480, justify="left").pack(anchor="w", padx=8, pady=8)
-            path_lbl = ctk.CTkLabel(host, text="(belum pilih .exe)", text_color=c["text"])
+            ctk.CTkLabel(
+                host,
+                text="Per-app: set tautan utama dulu, lalu jalankan .exe lewat jalur itu.\n"
+                "(Belum bind socket per-process — memakai prioritas metric Windows.)",
+                text_color=c["muted"],
+                wraplength=500,
+                justify="left",
+            ).pack(anchor="w", padx=8, pady=8)
+
+            path_lbl = ctk.CTkLabel(
+                host,
+                text=state["path"] or "(belum pilih .exe)",
+                text_color=c["text"],
+                wraplength=500,
+                justify="left",
+            )
             path_lbl.pack(anchor="w", padx=8)
+
+            def set_path(p: str) -> None:
+                state["path"] = p
+                path_lbl.configure(text=p)
 
             def browse() -> None:
                 p = filedialog.askopenfilename(filetypes=[("Executable", "*.exe")])
                 if p:
-                    state["path"] = p
-                    path_lbl.configure(text=p)
+                    set_path(p)
 
-            ctk.CTkButton(host, text="Pilih .exe", command=browse).pack(anchor="w", padx=8, pady=8)
-            adapter_names = [f"{a.alias} ({a.ipv4})" for a in self.adapters] or ["(tidak ada adapter)"]
-            menu = ctk.CTkOptionMenu(host, values=adapter_names)
-            menu.set(adapter_names[0])
-            menu.pack(fill="x", padx=8, pady=8)
-            state["menu"] = menu
+            ctk.CTkButton(host, text="Pilih .exe", command=browse).pack(anchor="w", padx=8, pady=(8, 4))
+
+            if recent:
+                ctk.CTkLabel(host, text="Terakhir:", text_color=c["muted"]).pack(anchor="w", padx=8, pady=(8, 2))
+                for item in recent:
+                    ctk.CTkButton(
+                        host,
+                        text=Path(item).name,
+                        fg_color=c["panel2"],
+                        anchor="w",
+                        command=lambda p=item: set_path(p),
+                    ).pack(fill="x", padx=8, pady=2)
+
+            labels: list[str] = []
+            for i, a in enumerate(self.adapters):
+                card = (self.card_a, self.card_b)[i] if i < 2 else None
+                name = (card.label_var.get() if card else "") or a.alias
+                labels.append(f"{name} · {a.ipv4}")
+            if not labels:
+                labels = ["(tidak ada adapter)"]
+            ctk.CTkLabel(host, text="Jalur tautan:", text_color=c["muted"]).pack(anchor="w", padx=8, pady=(10, 2))
+            menu = ctk.CTkOptionMenu(host, values=labels)
+            menu.set(labels[0])
+            menu.pack(fill="x", padx=8, pady=4)
 
             def launch() -> None:
                 if not state["path"] or not self.adapters:
                     return
-                idx = adapter_names.index(menu.get()) if menu.get() in adapter_names else 0
-                adapter = self.adapters[idx]
+                idx = labels.index(menu.get()) if menu.get() in labels else 0
+                adapter = self.adapters[min(idx, len(self.adapters) - 1)]
                 if not self.admin:
                     messagebox.showwarning(t("need_admin_title", self.lang), t("need_admin_body", self.lang))
                     return
@@ -630,24 +724,30 @@ class DarkbinaryApp(ctk.CTk):
                 try:
                     apply_primary(adapter.interface_index, others)
                     subprocess.Popen([state["path"]], shell=False)
-                    self._log(f"Launcher: {Path(state['path']).name} via {adapter.alias}")
+                    path = state["path"]
+                    hist = [path] + [p for p in recent if p != path]
+                    self.settings.update(launcher_recent=hist[:8])
+                    self._log(f"Launcher: {Path(path).name} via {adapter.alias}")
                     self._notify("Darkbinary", f"Menjalankan lewat {adapter.alias}")
                     self.close_overlay()
                     self.refresh_adapters()
                 except Exception as exc:
                     messagebox.showerror("Launcher", str(exc))
 
-            ctk.CTkButton(host, text="Jalankan", fg_color=c["teal"], command=launch).pack(anchor="w", padx=8, pady=12)
+            ctk.CTkButton(host, text="Jalankan", fg_color=c["teal"], command=launch).pack(anchor="w", padx=8, pady=14)
 
-        self._open_overlay("Launcher per-app", build, width=560, height=420)
+        self._open_overlay("Launcher per-app", build, width=560, height=520)
 
     def _on_mode_change(self, value: str) -> None:
         if value == t("mode_perapp", self.lang):
-            self.mode.set("Otomatis" if self._auto_mode else t("mode_manual", self.lang))
+            self._auto_mode = False
+            self.settings.update(auto_mode=False, ui_mode="perapp")
+            self._log("Mode: Per-app")
+            self._set_status("Mode Per-app — pilih .exe dan jalur tautan")
             self.show_launcher()
             return
-        self._auto_mode = value == "Otomatis"
-        self.settings.update(auto_mode=self._auto_mode)
+        self._auto_mode = value == t("mode_auto", self.lang)
+        self.settings.update(auto_mode=self._auto_mode, ui_mode="auto" if self._auto_mode else "manual")
         self._log(f"Mode: {'Otomatis' if self._auto_mode else 'Manual'}")
         self._set_status("Mode Otomatis aktif" if self._auto_mode else "Mode Manual")
 
@@ -764,15 +864,15 @@ class DarkbinaryApp(ctk.CTk):
                     label="",
                 )
                 custom = Path(customs[adapter.key]) if adapter.key in customs else None
-                detail = probe.as_text or probe.org
                 self.after(
                     0,
-                    lambda c=card, p=probe, custom=custom, detail=detail: c.apply_isp(
+                    lambda c=card, p=probe, custom=custom: c.apply_isp(
                         p.provider.id,
                         p.isp_name or p.provider.name,
                         p.public_ip,
                         custom,
-                        detail=detail,
+                        as_text=p.as_text,
+                        org=p.org or p.raw_isp,
                     ),
                 )
                 self.after(

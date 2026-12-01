@@ -164,12 +164,25 @@ def probe_adapter_isp(
         provider = map_network_to_provider(asname, as_field, isp, org)
         if provider.id == "unknown" and _ssid_looks_like_provider(ssid):
             provider = map_network_to_provider(ssid)
-        display = provider.name if provider.id != "unknown" else (isp or org or "Penyedia lain")
+        # Nama pendek di kartu; ASN / PT di kolom terpisah (netral ke jaringan user)
+        if provider.id != "unknown":
+            display = provider.name
+        else:
+            # Jangan taruh nama PT panjang di baris Provider
+            display = "Penyedia lain"
+        asn_num = ""
+        m = re.search(r"AS\d+", as_field.upper()) if as_field else None
+        if m:
+            asn_num = m.group(0)
+        elif as_field:
+            asn_num = as_field.strip()
+        as_bits = [b for b in (asn_num, asname) if b]
+        as_text = " · ".join(as_bits) if as_bits else ""
         return IspProbe(
             public_ip=public_ip,
             isp_name=display,
-            org=org or isp,
-            as_text=f"{as_field} {asname}".strip(),
+            org=(org or isp or "").strip(),
+            as_text=as_text,
             provider=provider if provider.id != "unknown" else ProviderInfo(
                 "unknown", display, "#64748B", "#FFFFFF", "?"
             ),
