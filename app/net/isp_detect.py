@@ -1,4 +1,10 @@
-"""Deteksi ISP otomatis: SSID Wi‑Fi + public IP per-interface + lookup ASN/ISP."""
+"""Deteksi ISP bawaan dari jaringan (public IP + ASN).
+
+Prinsip:
+- Logo/provider = hasil lookup ASN/ISP publik per-adapter
+- BUKAN dari label user, BUKAN dari preferensi pembuat app
+- Katalog ASN = daftar ISP Indonesia umum (siapa pun yang pakai app)
+"""
 
 from __future__ import annotations
 
@@ -9,7 +15,7 @@ import urllib.request
 from dataclasses import dataclass
 from functools import lru_cache
 
-from app.providers import ProviderInfo, UNKNOWN, detect_provider, provider_by_id
+from app.providers import ProviderInfo, UNKNOWN, provider_by_id
 
 
 @dataclass(frozen=True)
@@ -17,8 +23,32 @@ class IspProbe:
     public_ip: str
     isp_name: str
     org: str
+    as_text: str
     provider: ProviderInfo
-    source: str  # ssid | ip-api | unknown
+    source: str  # ip-api | ssid-hint | unknown
+    raw_isp: str = ""
+
+
+# Katalog ASN/ISP publik Indonesia (bukan setup satu user).
+# Urutan: spesifik → umum. Cocokkan ke asname / as / isp / org.
+_ASN_CATALOG: list[tuple[str, tuple[str, ...]]] = [
+    ("myrepublic", ("myrepublic-as", "myrepublic", "eka mas republik", "as63859")),
+    ("orbit", ("telkomsel-asn", "telkomsel", "telekomunikasi selular", "as23693")),
+    ("indihome", ("telkom-as-id", "indihome", "as7713", "telkom indonesia")),
+    ("biznet", ("biznet", "as17451")),
+    ("firstmedia", ("first media", "firstmedia", "linknet", "as23700")),
+    ("xlhome", ("xl axiata", "xl-as", "xl home", "xl satu", "as24203")),
+    ("iconnet", ("iconnet", "pln icon")),
+    ("cbn", ("cbn-", "cyber network", "as135478")),
+    ("oxygen", ("oxygen")),
+    ("smartfren", ("smartfren", "as18004")),
+    ("indosat", ("indosat", "im3", "ioh", "as4761")),
+    ("tri", ("hutchison", "three-as", "tri indonesia", "as45727")),
+    ("starlink", ("spacex", "starlink")),
+    ("wifiid", ("wifi.id",)),
+    ("byu", ("by.u",)),
+    ("mnc", ("mnc play", "mnc-")),
+]
 
 
 def current_wifi_ssid() -> str:
@@ -44,14 +74,9 @@ def current_wifi_ssid() -> str:
 
 
 def public_ip_via_interface(source_ip: str, timeout: float = 4.0) -> str:
-    """Ambil public IP keluar lewat adapter tertentu (curl --interface)."""
     if not source_ip:
         return ""
-    endpoints = [
-        "https://api.ipify.org",
-        "https://ifconfig.me/ip",
-    ]
-    for url in endpoints:
+    for url in ("https://api.ipify.org", "https://ifconfig.me/ip"):
         try:
             completed = subprocess.run(
                 ["curl.exe", "-4", "--interface", source_ip, "-sS", "--max-time", str(int(timeout)), url],
@@ -70,76 +95,90 @@ def public_ip_via_interface(source_ip: str, timeout: float = 4.0) -> str:
     return ""
 
 
-@lru_cache(maxsize=64)
-def lookup_isp(public_ip: str) -> tuple[str, str]:
-    """Return (isp, org) via ip-api.com (gratis, non-commercial)."""
+@lru_cache(maxsize=128)
+def lookup_isp(public_ip: str) -> tuple[str, str, str, str]:
+    """Return (isp, org, as_field, asname) via ip-api."""
     if not public_ip:
-        return "", ""
-    url = f"http://ip-api.com/json/{public_ip}?fields=status,isp,org,as,query"
+        return "", "", "", ""
+    url = f"http://ip-api.com/json/{public_ip}?fields=status,isp,org,as,asname,query"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Darkbinary/0.3"})
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if data.get("status") != "success":
-            return "", ""
-        return str(data.get("isp") or ""), str(data.get("org") or "")
+            return "", "", "", ""
+        return (
+            str(data.get("isp") or ""),
+            str(data.get("org") or ""),
+            str(data.get("as") or ""),
+            str(data.get("asname") or ""),
+        )
     except Exception:
-        return "", ""
+        return "", "", "", ""
 
 
-def _map_text_to_provider(*parts: str) -> ProviderInfo:
+def clear_isp_cache() -> None:
+    lookup_isp.cache_clear()
+
+
+def map_network_to_provider(*parts: str) -> ProviderInfo:
     blob = " ".join(p.lower() for p in parts if p)
-    # Urutan spesifik → umum. Hindari "telkom" nyantol di "telekomunikasi selular".
-    rules = [
-        ("orbit", ("telkomsel", "telekomunikasi selular", "orbit")),
-        ("indihome", ("indihome", "indi home", "telkom indonesia", "pt telekomunikasi indonesia")),
-        ("myrepublic", ("myrepublic", "my republic")),
-        ("biznet", ("biznet",)),
-        ("firstmedia", ("first media", "linknet")),
-        ("xlhome", ("xl axiata", "xl home", "xl satu", "pt xl")),
-        ("iconnet", ("iconnet", "pln icon")),
-        ("cbn", ("cbn", "cyber network")),
-        ("oxygen", ("oxygen",)),
-        ("smartfren", ("smartfren",)),
-        ("indosat", ("indosat", "im3", "ioh")),
-        ("tri", ("hutchison", "tri indonesia")),
-        ("starlink", ("spacex", "starlink")),
-        ("wifiid", ("wifi.id",)),
-        ("byu", ("by.u", "byu")),
-        ("mnc", ("mnc play", "mnc")),
-    ]
-    for pid, keys in rules:
+    if not blob:
+        return UNKNOWN
+    # Jangan biarkan "telekomunikasi indonesia" menelan Telkomsel:
+    # Telkomsel dicek lebih dulu di katalog.
+    for pid, keys in _ASN_CATALOG:
         if any(k in blob for k in keys):
             return provider_by_id(pid)
-    # Fallback ke matcher label/SSID generik (tanpa kunci "telkom" mentah)
-    hit = detect_provider(*parts)
-    if hit.id == "indihome" and ("selular" in blob or "telkomsel" in blob):
-        return provider_by_id("orbit")
-    return hit
+    return UNKNOWN
 
 
+def _ssid_looks_like_provider(ssid: str) -> bool:
+    """SSID rumah generik ('DarkStar…') diabaikan; hanya jika memuat nama ISP."""
+    if not ssid or len(ssid) < 3:
+        return False
+    return map_network_to_provider(ssid).id != "unknown"
 
-def probe_adapter_isp(*, ipv4: str, media: str, alias: str = "", description: str = "", label: str = "") -> IspProbe:
-    """Deteksi provider untuk LAN maupun Wi‑Fi."""
+
+def probe_adapter_isp(
+    *,
+    ipv4: str,
+    media: str,
+    alias: str = "",
+    description: str = "",
+    label: str = "",
+) -> IspProbe:
+    """Deteksi provider bawaan dari IP publik adapter.
+
+    ``label`` / alias / description diabaikan agar setup pembuat app
+    tidak ikut menular ke user lain.
+    """
+    _ = (alias, description, label)
+
     ssid = current_wifi_ssid() if media == "wifi" else ""
-    # 1) SSID / label / alias dulu (cepat, offline)
-    from_local = _map_text_to_provider(ssid, label, alias, description)
-    if from_local.id != "unknown":
+    public_ip = public_ip_via_interface(ipv4)
+
+    if public_ip:
+        isp, org, as_field, asname = lookup_isp(public_ip)
+        # SSID hanya sebagai tie-break lemah jika ASN kosong — tidak override ASN kuat
+        provider = map_network_to_provider(asname, as_field, isp, org)
+        if provider.id == "unknown" and _ssid_looks_like_provider(ssid):
+            provider = map_network_to_provider(ssid)
+        display = provider.name if provider.id != "unknown" else (isp or org or "Penyedia lain")
         return IspProbe(
-            public_ip="",
-            isp_name=from_local.name,
-            org=ssid or from_local.name,
-            provider=from_local,
-            source="ssid" if ssid else "local",
+            public_ip=public_ip,
+            isp_name=display,
+            org=org or isp,
+            as_text=f"{as_field} {asname}".strip(),
+            provider=provider if provider.id != "unknown" else ProviderInfo(
+                "unknown", display, "#64748B", "#FFFFFF", "?"
+            ),
+            source="ip-api",
+            raw_isp=isp,
         )
 
-    public_ip = public_ip_via_interface(ipv4)
-    isp, org = lookup_isp(public_ip) if public_ip else ("", "")
-    provider = _map_text_to_provider(isp, org, ssid, label, alias, description)
-    return IspProbe(
-        public_ip=public_ip,
-        isp_name=isp or provider.name,
-        org=org or ssid,
-        provider=provider,
-        source="ip-api" if public_ip else "unknown",
-    )
+    if _ssid_looks_like_provider(ssid):
+        provider = map_network_to_provider(ssid)
+        return IspProbe("", provider.name, ssid, "", provider, "ssid-hint", ssid)
+
+    return IspProbe("", "Belum terdeteksi", "", "", UNKNOWN, "unknown", "")

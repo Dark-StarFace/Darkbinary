@@ -213,11 +213,23 @@ class AdapterCard(ctk.CTkFrame):
         self.spark._values.clear()
         self.spark.redraw()
 
-    def apply_isp(self, provider_id: str, provider_name: str, public_ip: str, custom_logo: Path | None) -> None:
+    def apply_isp(
+        self,
+        provider_id: str,
+        provider_name: str,
+        public_ip: str,
+        custom_logo: Path | None,
+        *,
+        detail: str = "",
+    ) -> None:
         self.provider_id = provider_id
         self.provider_name = provider_name
         self.public_ip = public_ip
-        self.provider_var.set(provider_name if provider_id != "unknown" else ("Mendeteksi…" if not public_ip else "Penyedia lain"))
+        if provider_name:
+            extra = f" · {detail}" if detail and detail not in provider_name else ""
+            self.provider_var.set(f"Provider: {provider_name}{extra}")
+        else:
+            self.provider_var.set("Provider: mendeteksi…")
         self.ip_var.set(f"Public IP: {public_ip or '—'}")
         self.set_badge_from_path(custom_logo, provider_id)
 
@@ -724,10 +736,8 @@ class DarkbinaryApp(ctk.CTk):
         for card in (self.card_a, self.card_b):
             card.clear()
         for i, adapter in enumerate(adapters[:2]):
+            # Label kartu = Router LAN/Wi-Fi N (netral). Logo provider = ASN, terpisah.
             saved = self.settings.get_label(adapter.key, "")
-            legacy = {"indihome optic", "myrepublic air", "tautan lan", "tautan wi-fi", "tautan wi‑fi"}
-            if saved.strip().lower() in legacy:
-                saved = ""
             label = saved or defaults.get(adapter.key) or adapter.suggested_label(lang=self.lang, index=i + 1)
             (self.card_a, self.card_b)[i].bind_adapter(adapter, label)
         count = len(adapters)
@@ -736,29 +746,43 @@ class DarkbinaryApp(ctk.CTk):
         threading.Thread(target=self._probe_isps, daemon=True).start()
 
     def _probe_isps(self) -> None:
+        from app.net.isp_detect import clear_isp_cache
+
+        clear_isp_cache()
         customs = dict(self.settings.data.get("custom_logos") or {})
         for card in (self.card_a, self.card_b):
             adapter = card.adapter
             if not adapter:
                 continue
             try:
+                # Label user TIDAK dipakai untuk logo — hanya IP/ASN
                 probe = probe_adapter_isp(
                     ipv4=adapter.ipv4,
                     media=adapter.media,
                     alias=adapter.alias,
                     description=adapter.description,
-                    label=card.label_var.get(),
+                    label="",
                 )
                 custom = Path(customs[adapter.key]) if adapter.key in customs else None
+                detail = probe.as_text or probe.org
                 self.after(
                     0,
-                    lambda c=card, p=probe, custom=custom: c.apply_isp(
-                        p.provider.id, p.isp_name or p.provider.name, p.public_ip, custom
+                    lambda c=card, p=probe, custom=custom, detail=detail: c.apply_isp(
+                        p.provider.id,
+                        p.isp_name or p.provider.name,
+                        p.public_ip,
+                        custom,
+                        detail=detail,
                     ),
                 )
-                self.after(0, lambda p=probe, a=adapter: self._log(
-                    f"ISP {a.alias}: {p.provider.name} ({p.source})" + (f" ip={p.public_ip}" if p.public_ip else "")
-                ))
+                self.after(
+                    0,
+                    lambda p=probe, a=adapter: self._log(
+                        f"ISP {a.alias}: {p.isp_name} [{p.provider.id}] ({p.source})"
+                        + (f" ip={p.public_ip}" if p.public_ip else "")
+                        + (f" {p.as_text}" if p.as_text else "")
+                    ),
+                )
             except Exception as exc:  # noqa: BLE001
                 self.after(0, lambda e=exc: self._log(f"ISP probe warn: {e}"))
 

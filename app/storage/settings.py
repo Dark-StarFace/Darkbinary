@@ -39,12 +39,21 @@ def default_settings() -> dict[str, Any]:
     }
 
 
-_LEGACY_HINTS = {
-    "indihome optic": "",
-    "myrepublic air": "",
-    "tautan lan": "",
-    "tautan wi‑fi": "",
-    "tautan wi-fi": "",
+# Label yang cuma nama brand = sisa eksperimen / setup pribadi → dibuang
+_BRAND_ONLY_LABELS = {
+    "indihome",
+    "indihome optic",
+    "myrepublic",
+    "myrepublic air",
+    "telkomsel",
+    "telkomsel orbit",
+    "orbit",
+    "biznet",
+    "xl home",
+    "first media",
+    "tautan lan",
+    "tautan wi-fi",
+    "tautan wi‑fi",
 }
 
 
@@ -58,7 +67,7 @@ class SettingsStore:
         self.data = default_settings()
         self._maybe_migrate_from_duallink()
         self.load()
-        self._normalize_legacy_hints()
+        self._scrub_personal_defaults()
 
     def _maybe_migrate_from_duallink(self) -> None:
         if self.path.exists():
@@ -71,18 +80,23 @@ class SettingsStore:
             except OSError:
                 pass
 
-    def _normalize_legacy_hints(self) -> None:
-        hints = self.data.get("preferred_hints")
-        if not isinstance(hints, dict):
-            return
+    def _scrub_personal_defaults(self) -> None:
+        """Hapus sisa default pribadi agar app netral untuk semua user."""
         changed = False
-        for key in ("ethernet", "wifi"):
-            val = str(hints.get(key) or "").strip().lower()
-            if val in _LEGACY_HINTS:
-                hints[key] = _LEGACY_HINTS[val]
+        if self.data.get("preferred_hints"):
+            self.data["preferred_hints"] = {}
+            changed = True
+        labels = self.data.get("labels")
+        if isinstance(labels, dict):
+            cleaned = {
+                k: v
+                for k, v in labels.items()
+                if str(v).strip().lower() not in _BRAND_ONLY_LABELS
+            }
+            if cleaned != labels:
+                self.data["labels"] = cleaned
                 changed = True
         if changed:
-            self.data["preferred_hints"] = hints
             self.save()
 
     def load(self) -> None:
