@@ -25,13 +25,17 @@ class AdapterInfo:
             return f"mac:{mac}"
         return f"idx:{self.interface_index}:{self.alias}"
 
-    def suggested_label(self, hints: dict[str, str] | None = None) -> str:
+    def suggested_label(self, hints: dict[str, str] | None = None, *, lang: str = "id") -> str:
+        """Label generik — jangan hardcode ISP milik satu user."""
         hints = hints or {}
         if self.media == "ethernet":
-            return hints.get("ethernet") or "Indihome Optic"
+            return hints.get("ethernet") or ("Tautan LAN" if lang == "id" else "LAN link")
         if self.media == "wifi":
-            return hints.get("wifi") or "MyRepublic Air"
-        return self.alias or self.description or f"Adapter {self.interface_index}"
+            return hints.get("wifi") or ("Tautan Wi‑Fi" if lang == "id" else "Wi‑Fi link")
+        return self.alias or self.description or (
+            f"Tautan {self.interface_index}" if lang == "id" else f"Link {self.interface_index}"
+        )
+
 
 
 _PS_SCRIPT = r"""

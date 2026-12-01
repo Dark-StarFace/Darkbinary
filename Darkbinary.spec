@@ -1,12 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('VERSION', '.'), ('LICENSE', '.')]
+datas = [('VERSION', '.'), ('LICENSE', '.'), ('assets', 'assets')]
 binaries = []
 hiddenimports = [
     'app',
     'app.themes',
     'app.updater',
+    'app.i18n',
+    'app.providers',
     'app.net',
     'app.net.adapters',
     'app.net.health',
@@ -17,6 +19,7 @@ hiddenimports = [
     'app.ui',
     'app.ui.main_window',
     'customtkinter',
+    'PIL',
 ]
 tmp_ret = collect_all('customtkinter')
 datas += tmp_ret[0]
@@ -67,6 +70,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=['assets/app_icon.ico'],
 )
 coll = COLLECT(
     exe,

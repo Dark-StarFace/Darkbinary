@@ -1,5 +1,5 @@
 from .adapters import AdapterInfo, discover_adapters
-from .health import HealthResult, check_adapter_health
+from .health import HealthResult, check_adapter_health, check_many
 from .privilege import is_admin
 from .routes import MetricSnapshot, apply_primary, capture_metrics, restore_metrics
 
@@ -10,6 +10,7 @@ __all__ = [
     "apply_primary",
     "capture_metrics",
     "check_adapter_health",
+    "check_many",
     "discover_adapters",
     "is_admin",
     "restore_metrics",
